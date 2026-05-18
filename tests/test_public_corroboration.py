@@ -19,8 +19,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.clients import address_check, opencorporates, sam_entity, usaspending, web_search
 from workflows.run_public_corroboration import (
+    classify_candidate_context,
     collect_evidence,
+    evidence_corroboration_analysis,
     explanation_tests,
+    local_usaspending_relationship_records,
     parse_candidate_identity,
     suggest_tier,
     summarize_confirmations,
@@ -136,6 +139,10 @@ class PublicCorroborationWorkflowTests(unittest.TestCase):
                 "evidence_type": "award_history",
                 "status": "checked",
                 "source_name": "USASpending",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "External USAspending record ties the source result to the candidate relationship.",
+                "evidence_origin": "external_checked_source",
                 "match_basis": "relationship_context",
                 "corroboration_scope": "relationship_specific",
                 "tier_relevance": "high",
@@ -250,6 +257,25 @@ class PublicCorroborationWorkflowTests(unittest.TestCase):
         self.assertTrue(tier.startswith("Tier 2"))
         self.assertFalse(tier.startswith("Tier 1"))
 
+    def test_unrelated_award_id_match_does_not_suggest_tier_two(self) -> None:
+        payload = {
+            "results": [
+                {
+                    "Recipient Name": "EAGLE HILL CONSULTING, LLC",
+                    "Award ID": "70OTHER25F0009",
+                    "Award Amount": 125000,
+                    "Awarding Agency": "Department of Homeland Security",
+                }
+            ]
+        }
+        with patch("src.clients.usaspending.post_json", return_value=("checked", payload, "")):
+            evidence = usaspending.search_award_or_recipient(award_id="70TEST25F0001")
+
+        self.assertFalse(evidence[0]["matched"])
+        self.assertEqual(evidence[0]["corroboration_scope"], "ambiguous")
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+
     def test_relationship_specific_match_can_suggest_tier_two(self) -> None:
         evidence = [
             {
@@ -257,6 +283,10 @@ class PublicCorroborationWorkflowTests(unittest.TestCase):
                 "evidence_type": "award_history",
                 "status": "checked",
                 "source_name": "USASpending",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "External USAspending record ties the source result to the candidate relationship.",
+                "evidence_origin": "external_checked_source",
                 "match_basis": "relationship_context",
                 "corroboration_scope": "relationship_specific",
                 "tier_relevance": "high",
@@ -265,6 +295,80 @@ class PublicCorroborationWorkflowTests(unittest.TestCase):
         tier, _rationale = suggest_tier(evidence)
         self.assertTrue(tier.startswith("Tier 2"))
         self.assertFalse(tier.startswith("Tier 1"))
+
+    def test_generic_prime_award_history_does_not_suggest_tier_two(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "evidence_type": "entity_award_profile",
+                "status": "checked",
+                "source_name": "USASpending",
+                "match_basis": "normalized_name_with_award_context",
+                "corroboration_scope": "award_history_only",
+                "tier_relevance": "low",
+            }
+        ]
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3 - identity corroborated"))
+
+    def test_generic_subawardee_award_history_does_not_suggest_tier_two(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "evidence_type": "award_history",
+                "status": "checked",
+                "source_name": "USASpending",
+                "match_basis": "uei_exact",
+                "corroboration_scope": "award_history_only",
+                "tier_relevance": "low",
+            }
+        ]
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3 - identity corroborated"))
+
+    def test_value_pass_through_context_requires_candidate_award_or_relationship(self) -> None:
+        identity = {
+            "candidate_id": "relationship-001",
+            "prime_entity_name": "SYSTEMS PLANNING AND ANALYSIS, INC.",
+            "subawardee_entity_name": "EAGLE HILL CONSULTING, LLC",
+            "prime_uei": "TRE8LWVNNXL3",
+            "subawardee_uei": "PEGRG88NN3T8",
+            "award_identifiers": ["70B02C25F00000140"],
+            "anomaly_categories": "value_or_pass_through",
+        }
+        generic = {
+            "source_name": "USASpending",
+            "matched": True,
+            "match_basis": "normalized_name_with_award_context",
+            "corroboration_scope": "award_history_only",
+            "tier_relevance": "low",
+            "query": "SYSTEMS PLANNING AND ANALYSIS, INC.",
+            "title": "SYSTEMS PLANNING AND ANALYSIS, INC. | HDTRA121C0054",
+            "snippet": "Award amount: 1",
+            "raw_reference": "HDTRA121C0054",
+        }
+        classified = classify_candidate_context(identity, generic)
+        self.assertEqual(classified["corroboration_scope"], "award_history_only")
+        tier, _rationale = suggest_tier([classified])
+        self.assertTrue(tier.startswith("Tier 3"))
+
+        specific = dict(generic)
+        specific.update(
+            {
+                "match_basis": "award_id_exact",
+                "corroboration_scope": "award_specific",
+                "tier_relevance": "high",
+                "query": "70B02C25F00000140",
+                "url": "https://www.usaspending.gov/award/70B02C25F00000140/",
+                "title": "SYSTEMS PLANNING AND ANALYSIS, INC. | 70B02C25F00000140",
+                "raw_reference": "70B02C25F00000140",
+                "notes": "External USAspending award identifier exactly matched the candidate award identifier.",
+                "evidence_origin": "external_checked_source",
+            }
+        )
+        classified = classify_candidate_context(identity, specific)
+        tier, _rationale = suggest_tier([classified])
+        self.assertTrue(tier.startswith("Tier 2"))
 
     def test_benign_explanation_support_does_not_escalate_by_default(self) -> None:
         evidence = [
@@ -280,6 +384,240 @@ class PublicCorroborationWorkflowTests(unittest.TestCase):
         ]
         tier, _rationale = suggest_tier(evidence)
         self.assertTrue(tier.startswith("Tier 3"))
+        self.assertFalse(tier.startswith("Tier 1"))
+
+    def test_data_quality_local_context_supports_benign_explanation_without_escalation(self) -> None:
+        identity = {
+            "candidate_id": "relationship-001",
+            "relationship_label": "PRIME LLC -> SUB LLC",
+            "prime_entity_name": "PRIME LLC",
+            "subawardee_entity_name": "SUB LLC",
+            "prime_uei": "PRIMEUEI",
+            "subawardee_uei": "SUBUEI",
+            "anomaly_categories": "data_quality",
+            "detail_fields": {
+                "prime_award_unique_key": "CONT_AWD_70TEST25F0001_7000_-NONE-_-NONE-",
+                "prime_awardee_name": "PRIME LLC",
+                "subawardee_name": "SUB LLC",
+                "prime_awardee_uei": "PRIMEUEI",
+                "subawardee_uei": "SUBUEI",
+                "subaward_number": "SUB-1",
+                "subaward_amount": "100",
+            },
+        }
+        evidence = local_usaspending_relationship_records(identity)
+        self.assertTrue(evidence)
+        self.assertTrue(all(item["evidence_origin"] == "local_candidate_context" for item in evidence))
+        self.assertTrue(all(item["corroboration_scope"] == "local_context_only" for item in evidence))
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+        self.assertFalse(tier.startswith("Tier 1"))
+
+    def test_local_relationship_context_alone_does_not_suggest_tier_two(self) -> None:
+        identity = {
+            "candidate_id": "relationship-001",
+            "relationship_label": "PRIME LLC -> SUB LLC",
+            "prime_entity_name": "PRIME LLC",
+            "subawardee_entity_name": "SUB LLC",
+            "prime_uei": "PRIMEUEI",
+            "subawardee_uei": "SUBUEI",
+            "anomaly_categories": "value_or_pass_through",
+            "detail_fields": {
+                "prime_award_unique_key": "CONT_AWD_70TEST25F0001_7000_-NONE-_-NONE-",
+                "prime_awardee_name": "PRIME LLC",
+                "subawardee_name": "SUB LLC",
+                "prime_awardee_uei": "PRIMEUEI",
+                "subawardee_uei": "SUBUEI",
+                "subaward_number": "SUB-1",
+                "subaward_amount": "100",
+            },
+        }
+        evidence = local_usaspending_relationship_records(identity)
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertGreater(analysis["local_context_only_evidence_count"], 0)
+        self.assertFalse(analysis["relationship_match_found"])
+        self.assertFalse(analysis["anomaly_context_match_found"])
+        self.assertFalse(analysis["external_corroboration_found"])
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+
+    def test_source_none_evidence_never_suggests_tier_two(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "source_name": None,
+                "source": None,
+                "status": "checked",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "This should be ignored because the source is missing.",
+                "match_basis": "award_id_exact",
+                "corroboration_scope": "award_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertFalse(analysis["exact_award_match_found"])
+        self.assertEqual(analysis["strongest_corroboration_scope"], "none")
+        self.assertEqual(analysis["strongest_tier_relevance"], "none")
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+
+    def test_tier_two_candidate_with_note_none_does_not_qualify(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "source_name": "USASpending",
+                "source": "USASpending",
+                "status": "checked",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "note": None,
+                "notes": None,
+                "evidence_origin": "external_checked_source",
+                "match_basis": "relationship_context",
+                "corroboration_scope": "relationship_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertEqual(analysis["tier2_eligible_evidence_count"], 0)
+        self.assertFalse(analysis["relationship_match_found"])
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+
+    def test_tier_two_candidate_with_empty_note_does_not_qualify(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "source_name": "USASpending",
+                "source": "USASpending",
+                "status": "checked",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "note": "   ",
+                "notes": "",
+                "evidence_origin": "external_checked_source",
+                "match_basis": "award_id_exact",
+                "corroboration_scope": "award_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertEqual(analysis["tier2_eligible_evidence_count"], 0)
+        self.assertFalse(analysis["exact_award_match_found"])
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 3"))
+
+    def test_external_flags_require_external_checked_evidence(self) -> None:
+        local_evidence = [
+            {
+                "matched": True,
+                "source_name": "USASpending",
+                "status": "checked_local_usaspending_subaward_data",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "Local context only.",
+                "evidence_origin": "local_candidate_context",
+                "match_basis": "award_id_exact",
+                "corroboration_scope": "award_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(local_evidence)
+        self.assertFalse(analysis["exact_award_match_found"])
+        self.assertFalse(analysis["relationship_match_found"])
+        self.assertFalse(analysis["anomaly_context_match_found"])
+        self.assertEqual(analysis["tier2_eligible_evidence_count"], 0)
+
+    def test_external_usaspending_relationship_specific_match_can_suggest_tier_two(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "evidence_type": "award_history",
+                "status": "checked",
+                "source_name": "USASpending",
+                "source": "USASpending",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "External USAspending record references the candidate prime, subawardee, and award context.",
+                "evidence_origin": "external_checked_source",
+                "match_basis": "relationship_context",
+                "corroboration_scope": "relationship_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertTrue(analysis["relationship_match_found"])
+        self.assertTrue(analysis["external_corroboration_found"])
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 2"))
+        self.assertFalse(tier.startswith("Tier 1"))
+
+    def test_memo_includes_external_source_rationale_for_tier_two(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = {
+                "candidate_id": "relationship-001",
+                "entity_name": "PRIME LLC -> SUB LLC",
+                "relationship_label": "PRIME LLC -> SUB LLC",
+                "prime_entity_name": "PRIME LLC",
+                "subawardee_entity_name": "SUB LLC",
+                "prime_uei": "PRIMEUEI",
+                "subawardee_uei": "SUBUEI",
+                "award_identifiers": ["CONT_AWD_TEST"],
+                "anomaly_flags": "relationship context requires review",
+            }
+            evidence = [
+                {
+                    "matched": True,
+                    "evidence_type": "award_history",
+                    "status": "checked",
+                    "source_name": "USASpending",
+                    "source": "USASpending",
+                    "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                    "raw_reference": "CONT_AWD_TEST",
+                    "notes": "External USAspending record references the candidate prime, subawardee, and award context.",
+                    "note": "External USAspending record references the candidate prime, subawardee, and award context.",
+                    "evidence_origin": "external_checked_source",
+                    "match_basis": "relationship_context",
+                    "corroboration_scope": "relationship_specific",
+                    "tier_relevance": "high",
+                }
+            ]
+            confirms, not_confirms = summarize_confirmations(evidence)
+            tests = explanation_tests(evidence)
+            tier, rationale = suggest_tier(evidence)
+            memo_path = Path(tmp) / "memo.md"
+            write_memo(memo_path, identity, evidence, confirms, not_confirms, tests, tier, rationale)
+
+            memo = memo_path.read_text(encoding="utf-8")
+            self.assertIn("- External relationship-specific corroboration: Yes", memo)
+            self.assertIn("- Source: USASpending", memo)
+            self.assertIn("- Why it qualifies: External USAspending record references the candidate prime, subawardee, and award context.", memo)
+            self.assertIn("- Remaining uncertainty:", memo)
+            self.assertNotIn("Tier 1", memo)
+
+    def test_external_usaspending_exact_award_match_can_suggest_tier_two(self) -> None:
+        evidence = [
+            {
+                "matched": True,
+                "evidence_type": "award_history",
+                "status": "checked",
+                "source_name": "USASpending",
+                "source": "USASpending",
+                "url": "https://www.usaspending.gov/award/CONT_AWD_TEST/",
+                "raw_reference": "CONT_AWD_TEST",
+                "notes": "External USAspending award identifier exactly matches the candidate award.",
+                "evidence_origin": "external_checked_source",
+                "match_basis": "award_id_exact",
+                "corroboration_scope": "award_specific",
+                "tier_relevance": "high",
+            }
+        ]
+        analysis = evidence_corroboration_analysis(evidence)
+        self.assertTrue(analysis["exact_award_match_found"])
+        tier, _rationale = suggest_tier(evidence)
+        self.assertTrue(tier.startswith("Tier 2"))
         self.assertFalse(tier.startswith("Tier 1"))
 
     def test_relationship_identity_parses_prime_and_subawardee(self) -> None:

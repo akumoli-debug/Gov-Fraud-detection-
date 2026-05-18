@@ -57,6 +57,17 @@ OUTPUT_COLUMNS = [
     "benign_explanation_supported",
     "strongest_corroboration_scope",
     "strongest_tier_relevance",
+    "exact_award_match_found",
+    "relationship_match_found",
+    "anomaly_context_match_found",
+    "candidate_award_identifiers_used",
+    "candidate_relationship_identifiers_used",
+    "usaspending_exact_match_count",
+    "usaspending_relationship_match_count",
+    "external_corroboration_found",
+    "local_context_only_evidence_count",
+    "external_checked_evidence_count",
+    "tier2_eligible_evidence_count",
     "possible_innocent_explanations",
     "innocent_explanations_tested",
     "unresolved_questions",
@@ -102,12 +113,15 @@ TIER_TWO_CORROBORATION_TYPES = {
 }
 
 TIER_TWO_CORROBORATION_SCOPES = {"award_specific", "relationship_specific", "anomaly_relevant"}
+TIER_TWO_MATCH_BASES = {"award_id_exact", "relationship_context", "anomaly_context"}
+EXTERNAL_TIER_TWO_SOURCES = {"USASpending"}
 IDENTITY_CORROBORATION_SCOPES = {"identity_only", "award_history_only"}
 BENIGN_EXPLANATION_SCOPE = "benign_explanation_support"
 TIER_RELEVANCE_ORDER = {"none": 0, "low": 1, "medium": 2, "high": 3}
 CORROBORATION_SCOPE_ORDER = {
     "none": 0,
     "ambiguous": 1,
+    "local_context_only": 1,
     "identity_only": 2,
     "award_history_only": 3,
     "benign_explanation_support": 4,
@@ -130,6 +144,56 @@ POSSIBLE_INNOCENT_EXPLANATIONS = [
 ]
 
 ADVERSE_MEDIA_TERMS = ["audit", "lawsuit", "protest", "debarred", "suspension", "investigation", "OIG", "GAO"]
+
+RELATIONSHIP_DETAIL_COLUMNS = [
+    "prime_award_unique_key",
+    "contract_award_unique_key",
+    "prime_award_piid",
+    "prime_award_parent_piid",
+    "prime_award_amount",
+    "prime_current_total_value_of_award",
+    "prime_total_dollars_obligated",
+    "prime_federal_action_obligation_sum",
+    "prime_first_action_date",
+    "prime_latest_action_date",
+    "prime_award_base_action_date",
+    "prime_award_latest_action_date",
+    "prime_award_period_of_performance_start_date",
+    "prime_award_period_of_performance_current_end_date",
+    "prime_awardee_uei",
+    "prime_awardee_parent_uei",
+    "prime_awardee_name",
+    "subaward_number",
+    "subaward_amount",
+    "subaward_action_date",
+    "subawardee_uei",
+    "subawardee_parent_uei",
+    "subawardee_name",
+    "subaward_description",
+    "subaward_sam_report_id",
+    "subaward_sam_report_last_modified_date",
+    "prime_award_naics_code",
+    "prime_award_naics_description",
+    "naics_code_first_non_empty",
+    "naics_description_first_non_empty",
+    "prime_award_base_transaction_description",
+    "type_of_set_aside_first_non_empty",
+    "type_of_set_aside_code_first_non_empty",
+    "prime_weak_competition_supporting_signal",
+    "prime_setaside_with_large_noneligible_subawardee",
+    "prime_thin_history_subcontracts_core_work",
+    "subaward_before_prime_action_date",
+    "subaward_amount_exceeds_loaded_prime_value",
+    "cumulative_subawards_exceed_prime_value",
+    "cumulative_subawards_for_loaded_prime",
+    "same_prime_and_sub_uei",
+    "same_prime_and_sub_parent_uei",
+    "same_prime_and_sub_normalized_address",
+    "officer_overlap_prime_sub",
+    "subawardee_officer_reused_across_many_subawardees",
+    "relationship_review_category",
+    "relationship_signal_count",
+]
 
 
 def utc_now() -> str:
@@ -170,6 +234,93 @@ def select_candidates(df: pd.DataFrame, limit: int, min_score: float | None) -> 
     if not score_col:
         print("WARNING: no priority score column found; preserving file order.")
     return working.head(max(limit, 0)).copy(), score_col
+
+
+def stable_relationship_candidate_id(row: pd.Series) -> str:
+    prime_name = get_first(row, ["prime_awardee_name", "normalized_prime_awardee_name"]) or ""
+    sub_name = get_first(row, ["subawardee_name", "normalized_subawardee_name"]) or ""
+    parts = [
+        "relationship",
+        get_first(row, ["prime_award_unique_key"]) or "",
+        get_first(row, ["subaward_unique_key"]) or "",
+        prime_name,
+        sub_name,
+    ]
+    raw = "|".join(str(part or "") for part in parts)
+    return f"relationship-{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]}"
+
+
+def normalize_relationship_join_name(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]+", " ", str(value or "").upper()).strip()
+
+
+def relationship_join_parts(value: Any) -> tuple[str, str]:
+    text = str(value or "")
+    if "->" not in text:
+        return "", ""
+    left, right = text.split("->", 1)
+    return normalize_relationship_join_name(left), normalize_relationship_join_name(right)
+
+
+def enrich_with_relationship_details(selected: pd.DataFrame, output_dir: Path) -> pd.DataFrame:
+    detail_path = output_dir / "subaward_relationships_scored.csv"
+    if not detail_path.exists():
+        detail_path = PROJECT_ROOT / "outputs" / "subaward_relationships_scored.csv"
+    if not detail_path.exists() or selected.empty or "candidate_id" not in selected.columns:
+        return selected
+    try:
+        details = pd.read_csv(detail_path, dtype="string", keep_default_na=False)
+    except (OSError, pd.errors.ParserError):
+        return selected
+    if details.empty:
+        return selected
+
+    details = details.copy()
+    details["_candidate_id"] = details.apply(stable_relationship_candidate_id, axis=1)
+    details["_prime_join"] = details.get("prime_awardee_name", pd.Series("", index=details.index)).map(normalize_relationship_join_name)
+    details["_sub_join"] = details.get("subawardee_name", pd.Series("", index=details.index)).map(normalize_relationship_join_name)
+    available_cols = [col for col in RELATIONSHIP_DETAIL_COLUMNS if col in details.columns]
+    if not available_cols:
+        return selected
+
+    prefix_map = {col: f"detail_{col}" for col in available_cols if col in selected.columns}
+    output_col = {col: prefix_map.get(col, col) for col in available_cols}
+
+    exact_subset = details[["_candidate_id", *available_cols]].drop_duplicates("_candidate_id", keep="first")
+    exact_subset = exact_subset.rename(columns={"_candidate_id": "candidate_id", **prefix_map})
+    merged = selected.merge(exact_subset, on="candidate_id", how="left")
+
+    if "entity_name" not in merged.columns:
+        return merged
+
+    keyed = merged.copy()
+    join_parts = keyed["entity_name"].map(relationship_join_parts)
+    keyed["_prime_join"] = join_parts.map(lambda parts: parts[0])
+    keyed["_sub_join"] = join_parts.map(lambda parts: parts[1])
+    label_subset = details[["_prime_join", "_sub_join", *available_cols]]
+    label_subset = label_subset[(label_subset["_prime_join"] != "") & (label_subset["_sub_join"] != "")]
+    label_subset = label_subset.drop_duplicates(["_prime_join", "_sub_join"], keep="first").rename(columns=prefix_map)
+    if label_subset.empty:
+        return keyed.drop(columns=["_prime_join", "_sub_join"], errors="ignore")
+
+    keyed = keyed.merge(label_subset, on=["_prime_join", "_sub_join"], how="left", suffixes=("", "_relationship_detail"))
+    for source_col, target_col in output_col.items():
+        fallback_col = f"{target_col}_relationship_detail"
+        if fallback_col in keyed.columns:
+            if target_col in keyed.columns:
+                current_text = keyed[target_col].astype("string").fillna("").str.strip()
+                missing_current = current_text.eq("") | current_text.str.lower().isin({"nan", "none", "<na>"})
+                keyed[target_col] = keyed[target_col].where(~missing_current, keyed[fallback_col])
+            else:
+                keyed[target_col] = keyed[fallback_col]
+    return keyed.drop(
+        columns=[
+            "_prime_join",
+            "_sub_join",
+            *[f"{target_col}_relationship_detail" for target_col in output_col.values()],
+        ],
+        errors="ignore",
+    )
 
 
 def empty_to_none(value: Any) -> str | None:
@@ -234,11 +385,11 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
     is_relationship = candidate_type == "relationship" or bool(label_prime_name and label_sub_name)
 
     prime_name = (
-        get_first(row, ["prime_entity_name", "prime_awardee_name", "prime_recipient_name", "prime_awardee_legal_business_name"])
+        get_first(row, ["prime_entity_name", "prime_awardee_name", "prime_recipient_name", "prime_awardee_legal_business_name", "detail_prime_awardee_name"])
         or label_prime_name
     )
     sub_name = (
-        get_first(row, ["subawardee_entity_name", "subawardee_name", "subrecipient_name", "subaward_recipient_name", "subawardee_legal_business_name"])
+        get_first(row, ["subawardee_entity_name", "subawardee_name", "subrecipient_name", "subaward_recipient_name", "subawardee_legal_business_name", "detail_subawardee_name"])
         or label_sub_name
     )
     recipient_name = get_first(row, ["recipient_name", "awardee_or_recipient_legal_business_name"])
@@ -260,6 +411,7 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
             "prime_uei",
             "prime_entity_uei",
             "prime_awardee_uei",
+            "detail_prime_awardee_uei",
             "prime_recipient_uei",
             "prime_awardee_or_recipient_uei",
             "normalized_prime_awardee_uei",
@@ -269,6 +421,7 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
         row,
         [
             "subawardee_uei",
+            "detail_subawardee_uei",
             "subawardee_entity_uei",
             "subrecipient_uei",
             "subaward_recipient_uei",
@@ -284,14 +437,20 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
         "award_id",
         "award_key",
         "prime_award_unique_key",
+        "detail_prime_award_unique_key",
         "contract_award_unique_key",
+        "detail_contract_award_unique_key",
         "generated_unique_award_id",
         "subaward_unique_key",
         "subaward_id",
         "subaward_number",
+        "detail_subaward_number",
         "prime_award_piid",
+        "detail_prime_award_piid",
         "parent_award_id",
         "parent_award_piid",
+        "prime_award_parent_piid",
+        "detail_prime_award_parent_piid",
     ]
     award_identifiers = unique_nonempty(
         identifier
@@ -319,6 +478,22 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
     address = ", ".join(part for part in address_parts if part)
     flags = get_first(row, ["flags_fired", "flag_groups_hit", "why_flagged_plain_english", "why_surfaced", "finding_reason"])
     existing_tier = get_first(row, ["current_tier", "confidence_tier_after_review", "tier"])
+    anomaly_categories = get_first(row, ["flag_groups_hit", "anomaly_categories", "category"])
+    relationship_identifiers = unique_nonempty(
+        [
+            get_first(row, ["prime_award_unique_key", "detail_prime_award_unique_key"]),
+            get_first(row, ["contract_award_unique_key", "detail_contract_award_unique_key"]),
+            get_first(row, ["prime_award_piid", "detail_prime_award_piid"]),
+            get_first(row, ["subaward_number", "detail_subaward_number"]),
+            prime_uei,
+            subawardee_uei,
+        ]
+    )
+    detail_fields = {
+        key: get_first(row, [key, f"detail_{key}"])
+        for key in RELATIONSHIP_DETAIL_COLUMNS
+        if key in row.index or f"detail_{key}" in row.index
+    }
     relationship_label = None
     if is_relationship:
         relationship_label = raw_entity_name if raw_entity_name and "->" in raw_entity_name else " -> ".join(part for part in [prime_name, sub_name] if part)
@@ -340,7 +515,9 @@ def parse_candidate_identity(row: pd.Series) -> dict[str, Any]:
         "award_identifiers": award_identifiers,
         "address": address or None,
         "address_fields": {key: value for key, value in address_fields.items() if value},
-        "anomaly_categories": get_first(row, ["flag_groups_hit", "anomaly_categories", "category"]),
+        "relationship_identifiers": relationship_identifiers,
+        "detail_fields": {key: value for key, value in detail_fields.items() if value},
+        "anomaly_categories": anomaly_categories,
         "anomaly_flags": flags,
         "existing_tier": existing_tier,
     }
@@ -366,6 +543,7 @@ def evidence_with_candidate(
     normalized: list[dict[str, Any]] = []
     fields = [
         "candidate_id",
+        "source",
         "source_name",
         "query",
         "url",
@@ -377,6 +555,7 @@ def evidence_with_candidate(
         "snippet",
         "retrieved_at",
         "raw_reference",
+        "note",
         "notes",
         "subject_role",
         "subject_name",
@@ -385,10 +564,16 @@ def evidence_with_candidate(
         "match_basis",
         "corroboration_scope",
         "tier_relevance",
+        "evidence_origin",
+        "matched_for_context_only",
     ]
     for item in evidence:
         record = {field: item.get(field, "") for field in fields}
         record["candidate_id"] = identity["candidate_id"]
+        record["source_name"] = record.get("source_name") or record.get("source") or ""
+        record["source"] = record.get("source") or record.get("source_name") or ""
+        record["notes"] = item.get("notes") or item.get("note") or ""
+        record["note"] = item.get("note") or item.get("notes") or ""
         record["matched"] = bool(record["matched"])
         record["subject_role"] = item.get("subject_role") or subject_role or "unknown"
         record["subject_name"] = item.get("subject_name") or subject_name or ""
@@ -397,8 +582,23 @@ def evidence_with_candidate(
         record["match_basis"] = item.get("match_basis") or ("no_match" if not record["matched"] else "unknown")
         record["corroboration_scope"] = item.get("corroboration_scope") or ("none" if not record["matched"] else "identity_only")
         record["tier_relevance"] = item.get("tier_relevance") or ("none" if not record["matched"] else "low")
+        record["evidence_origin"] = item.get("evidence_origin") or infer_evidence_origin(record)
+        record["matched_for_context_only"] = bool(item.get("matched_for_context_only"))
         normalized.append(record)
     return normalized
+
+
+def infer_evidence_origin(item: dict[str, Any]) -> str:
+    status = str(item.get("status") or "")
+    if status == "offline_search_url_generated":
+        return "search_url_only"
+    if status.startswith("checked_local") or item.get("source_name") == "Local candidate context":
+        return "local_candidate_context"
+    return "external_checked_source"
+
+
+def evidence_note(item: dict[str, Any]) -> str:
+    return str(item.get("notes") or item.get("note") or "").strip()
 
 
 def identity_subjects(identity: dict[str, Any]) -> list[dict[str, str]]:
@@ -440,6 +640,223 @@ def usable_subjects(identity: dict[str, Any]) -> list[dict[str, str]]:
     return subjects
 
 
+def normalize_token(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+
+
+def split_semicolon_values(value: str | None) -> list[str]:
+    if not value:
+        return []
+    return [part.strip() for part in re.split(r"[;,]\s*", value) if part.strip()]
+
+
+def anomaly_groups(identity: dict[str, Any]) -> set[str]:
+    values = split_semicolon_values(identity.get("anomaly_categories"))
+    groups = {value.lower() for value in values}
+    flag_text = " ".join([str(identity.get("anomaly_flags") or ""), str(identity.get("anomaly_categories") or "")]).lower()
+    for group in [
+        "value_or_pass_through",
+        "data_quality",
+        "competition_or_procurement",
+        "network_reuse_or_cluster",
+        "set_aside_or_eligibility",
+        "capability_or_core_work",
+        "timing",
+    ]:
+        if group in flag_text:
+            groups.add(group)
+    return groups
+
+
+def award_identifier_tokens(identity: dict[str, Any]) -> set[str]:
+    values = list(identity.get("award_identifiers") or [])
+    details = identity.get("detail_fields") or {}
+    values.extend(
+        [
+            details.get("prime_award_unique_key"),
+            details.get("contract_award_unique_key"),
+            details.get("prime_award_piid"),
+            details.get("prime_award_parent_piid"),
+        ]
+    )
+    return {normalize_token(value) for value in values if normalize_token(value)}
+
+
+def record_text(item: dict[str, Any]) -> str:
+    fields = ["query", "url", "title", "snippet", "raw_reference", "notes", "subject_name", "subject_uei"]
+    return " ".join(str(item.get(field, "")) for field in fields)
+
+
+def relationship_specific_note(identity: dict[str, Any], item: dict[str, Any]) -> str:
+    details = identity.get("detail_fields") or {}
+    relationship = identity.get("relationship_label") or " -> ".join(
+        part for part in [identity.get("prime_entity_name"), identity.get("subawardee_entity_name")] if part
+    )
+    prime = identity.get("prime_entity_name") or details.get("prime_awardee_name") or "prime entity"
+    subawardee = identity.get("subawardee_entity_name") or details.get("subawardee_name") or "subawardee entity"
+    prime_uei = identity.get("prime_uei") or details.get("prime_awardee_uei") or ""
+    sub_uei = identity.get("subawardee_uei") or details.get("subawardee_uei") or ""
+    award_reference = (
+        item.get("raw_reference")
+        or item.get("query")
+        or details.get("prime_award_unique_key")
+        or details.get("contract_award_unique_key")
+        or details.get("prime_award_piid")
+        or ""
+    )
+    entity_bits = [f"prime {prime}", f"subawardee {subawardee}"]
+    if prime_uei:
+        entity_bits.append(f"prime UEI {prime_uei}")
+    if sub_uei:
+        entity_bits.append(f"subawardee UEI {sub_uei}")
+    if award_reference:
+        entity_bits.append(f"award reference {award_reference}")
+    return (
+        "USASpending returned an externally checked award record tied to the candidate award context "
+        f"and matching relationship identifiers for {relationship}. The checked identifiers include "
+        f"{'; '.join(entity_bits)}. This supports relationship-specific corroboration rather than identity-only "
+        "corroboration, but analyst validation against source award and subaward records is still required."
+    )
+
+
+def record_references_candidate_award(identity: dict[str, Any], item: dict[str, Any]) -> bool:
+    text = normalize_token(record_text(item))
+    return any(token and token in text for token in award_identifier_tokens(identity))
+
+
+def record_references_relationship(identity: dict[str, Any], item: dict[str, Any]) -> bool:
+    text = normalize_token(record_text(item))
+    prime_tokens = [normalize_token(identity.get("prime_entity_name")), normalize_token(identity.get("prime_uei"))]
+    sub_tokens = [normalize_token(identity.get("subawardee_entity_name")), normalize_token(identity.get("subawardee_uei"))]
+    return any(token and token in text for token in prime_tokens) and any(token and token in text for token in sub_tokens)
+
+
+def anomaly_context_scope(identity: dict[str, Any]) -> tuple[str, str, str] | None:
+    groups = anomaly_groups(identity)
+    details = identity.get("detail_fields") or {}
+    if not groups:
+        return None
+    if groups == {"data_quality"}:
+        return (
+            "anomaly_context",
+            BENIGN_EXPLANATION_SCOPE,
+            "medium",
+        )
+    if groups & {
+        "value_or_pass_through",
+        "competition_or_procurement",
+        "network_reuse_or_cluster",
+        "set_aside_or_eligibility",
+        "capability_or_core_work",
+        "timing",
+    }:
+        if details.get("prime_award_unique_key") or details.get("contract_award_unique_key"):
+            return ("anomaly_context", "anomaly_relevant", "high")
+    if "data_quality" in groups:
+        return ("anomaly_context", BENIGN_EXPLANATION_SCOPE, "medium")
+    return None
+
+
+def classify_candidate_context(identity: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("source_name") != "USASpending" or not item.get("matched"):
+        return item
+    updated = dict(item)
+    if record_references_relationship(identity, updated) and record_references_candidate_award(identity, updated):
+        note = relationship_specific_note(identity, updated)
+        updated.update(
+            {
+                "match_basis": "relationship_context",
+                "corroboration_scope": "relationship_specific",
+                "tier_relevance": "high",
+                "notes": note,
+                "note": note,
+            }
+        )
+        return updated
+    if record_references_candidate_award(identity, updated) and updated.get("match_basis") == "award_id_exact":
+        updated.update({"corroboration_scope": "award_specific", "tier_relevance": "high"})
+    return updated
+
+
+def local_usaspending_relationship_records(identity: dict[str, Any]) -> list[dict[str, Any]]:
+    details = identity.get("detail_fields") or {}
+    if not details:
+        return []
+    prime_name = details.get("prime_awardee_name") or identity.get("prime_entity_name") or ""
+    sub_name = details.get("subawardee_name") or identity.get("subawardee_entity_name") or ""
+    prime_uei = details.get("prime_awardee_uei") or identity.get("prime_uei") or ""
+    sub_uei = details.get("subawardee_uei") or identity.get("subawardee_uei") or ""
+    award_id = details.get("prime_award_unique_key") or details.get("contract_award_unique_key") or details.get("prime_award_piid") or ""
+    subaward_number = details.get("subaward_number") or ""
+    if not (prime_name and sub_name and award_id):
+        return []
+
+    groups = anomaly_groups(identity)
+    data_quality_only = groups == {"data_quality"}
+    records: list[dict[str, Any]] = []
+    base_snippet = (
+        f"Prime award: {award_id}; prime: {prime_name} ({prime_uei}); "
+        f"subawardee: {sub_name} ({sub_uei}); subaward number: {subaward_number}; "
+        f"subaward amount: {details.get('subaward_amount', '')}; prime value: {details.get('prime_current_total_value_of_award') or details.get('prime_award_amount', '')}; "
+        f"subaward date: {details.get('subaward_action_date', '')}; NAICS: {details.get('prime_award_naics_code') or details.get('naics_code_first_non_empty', '')} "
+        f"{details.get('prime_award_naics_description') or details.get('naics_description_first_non_empty', '')}"
+    )
+    if not data_quality_only:
+        records.append(
+            {
+                "source_name": "Local candidate context",
+                "source": "Local candidate context",
+                "query": award_id,
+                "url": f"https://www.usaspending.gov/award/{award_id}/" if award_id.startswith("CONT_") else usaspending.display_url(award_id, "award"),
+                "status": "checked_local_usaspending_subaward_data",
+                "matched": False,
+                "matched_for_context_only": True,
+                "confidence": "high",
+                "evidence_type": "local_candidate_context",
+                "match_basis": "relationship_context",
+                "corroboration_scope": "local_context_only",
+                "tier_relevance": "none",
+                "evidence_origin": "local_candidate_context",
+                "title": f"{prime_name} -> {sub_name}",
+                "snippet": base_snippet,
+                "retrieved_at": utc_now(),
+                "raw_reference": subaward_number or award_id,
+                "notes": "Local USAspending-derived subaward data links the candidate prime, subawardee, and prime award. This is an analyst-review lead tied to the candidate relationship.",
+            }
+        )
+    anomaly_scope = anomaly_context_scope(identity)
+    if anomaly_scope:
+        basis, scope, relevance = anomaly_scope
+        notes = (
+            "Candidate source data provides anomaly-context fields tied to the same award or relationship; analyst review should compare amounts, timing, procurement context, and source-system details."
+            if scope == "anomaly_relevant"
+            else "Candidate source data supports a possible data-quality or benign-explanation follow-up; this does not escalate the candidate by itself."
+        )
+        records.append(
+            {
+                "source_name": "Local candidate context",
+                "source": "Local candidate context",
+                "query": award_id,
+                "url": f"https://www.usaspending.gov/award/{award_id}/" if award_id.startswith("CONT_") else usaspending.display_url(award_id, "award"),
+                "status": "checked_local_usaspending_subaward_data",
+                "matched": False,
+                "matched_for_context_only": True,
+                "confidence": "medium" if relevance == "medium" else "high",
+                "evidence_type": "local_candidate_context",
+                "match_basis": basis,
+                "corroboration_scope": "local_context_only",
+                "tier_relevance": "none",
+                "evidence_origin": "local_candidate_context",
+                "title": f"Candidate anomaly context for {award_id}",
+                "snippet": base_snippet,
+                "retrieved_at": utc_now(),
+                "raw_reference": award_id,
+                "notes": notes,
+            }
+        )
+    return records
+
+
 def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline: bool, sleep_seconds: float) -> tuple[list[dict[str, Any]], str]:
     subjects = usable_subjects(identity)
     primary_subject = subjects[0] if subjects else {"subject_role": "unknown", "subject_name": identity.get("entity_name") or "", "subject_uei": identity.get("entity_uei") or ""}
@@ -465,7 +882,7 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
 
     for award_id in award_identifiers:
         source_batches.append((usaspending.search_award_or_recipient(award_id=award_id, offline=offline), "award", award_id, ""))
-        source_batches.append((gao.search_bid_protests(award_id=award_id, offline=offline or non_usaspending_offline), "award", award_id, ""))
+        source_batches.append((gao.search_bid_protests(entity_name="", award_id=award_id, offline=offline or non_usaspending_offline), "award", award_id, ""))
 
     source_batches.append((address_check.geocode_address(address, offline=offline or non_usaspending_offline), "address", address, ""))
     if offline:
@@ -512,10 +929,12 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
                 )
 
     for batch, subject_role, subject_name, subject_uei in source_batches:
-        all_evidence.extend(evidence_with_candidate(identity, batch, subject_role, subject_name, subject_uei))
+        all_evidence.extend(classify_candidate_context(identity, item) for item in evidence_with_candidate(identity, batch, subject_role, subject_name, subject_uei))
         live_usaspending_batch = any(item.get("source_name") == "USASpending" and item.get("status") != "offline_search_url_generated" for item in batch)
         if not offline and sleep_seconds > 0 and live_usaspending_batch:
             time.sleep(sleep_seconds)
+    if not offline:
+        all_evidence.extend(evidence_with_candidate(identity, local_usaspending_relationship_records(identity), "relationship", identity.get("relationship_label") or "", ""))
     return all_evidence, official_domain
 
 
@@ -538,17 +957,32 @@ def source_status(evidence: list[dict[str, Any]], source_name: str) -> str:
 
 
 def matching_public_evidence(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        item
-        for item in evidence
-        if item.get("matched")
+    return [item for item in evidence if tier2_eligible_evidence(item)]
+
+
+def is_external_checked_evidence(item: dict[str, Any]) -> bool:
+    source = item.get("source_name") or item.get("source")
+    return bool(source) and (item.get("evidence_origin") or infer_evidence_origin(item)) == "external_checked_source"
+
+
+def tier2_eligible_evidence(item: dict[str, Any]) -> bool:
+    source = item.get("source_name") or item.get("source")
+    return bool(
+        item.get("matched")
+        and source in EXTERNAL_TIER_TWO_SOURCES
+        and (item.get("evidence_origin") or infer_evidence_origin(item)) == "external_checked_source"
+        and (item.get("url") or item.get("raw_reference"))
+        and evidence_note(item)
+        and item.get("match_basis") in TIER_TWO_MATCH_BASES
         and item.get("corroboration_scope") in TIER_TWO_CORROBORATION_SCOPES
-        and item.get("status") != "checked_local_worklist"
-    ]
+        and item.get("tier_relevance") in {"medium", "high"}
+    )
 
 
 def evidence_corroboration_analysis(evidence: list[dict[str, Any]]) -> dict[str, Any]:
-    matched = [item for item in evidence if item.get("matched")]
+    external_checked = [item for item in evidence if is_external_checked_evidence(item)]
+    local_context = [item for item in evidence if item.get("evidence_origin") == "local_candidate_context"]
+    matched = [item for item in external_checked if item.get("matched")]
     tier_qualifying = matching_public_evidence(evidence)
     identity_items = [
         item
@@ -557,6 +991,13 @@ def evidence_corroboration_analysis(evidence: list[dict[str, Any]]) -> dict[str,
         or item.get("match_basis") in {"uei_exact", "normalized_name_with_award_context"}
     ]
     benign_items = [item for item in matched if item.get("corroboration_scope") == BENIGN_EXPLANATION_SCOPE]
+    exact_award_items = [
+        item
+        for item in tier_qualifying
+        if item.get("match_basis") == "award_id_exact" and item.get("corroboration_scope") == "award_specific"
+    ]
+    relationship_items = [item for item in tier_qualifying if item.get("corroboration_scope") == "relationship_specific"]
+    anomaly_items = [item for item in tier_qualifying if item.get("corroboration_scope") == "anomaly_relevant"]
     strongest_relevance = "none"
     strongest_scope = "none"
     for item in matched:
@@ -570,8 +1011,17 @@ def evidence_corroboration_analysis(evidence: list[dict[str, Any]]) -> dict[str,
         "identity_corroborated": bool(identity_items),
         "anomaly_relevant_corroboration_found": bool(tier_qualifying),
         "benign_explanation_supported": bool(benign_items),
+        "exact_award_match_found": bool(exact_award_items),
+        "relationship_match_found": bool(relationship_items),
+        "anomaly_context_match_found": bool(anomaly_items),
         "strongest_corroboration_scope": strongest_scope,
         "strongest_tier_relevance": strongest_relevance,
+        "usaspending_exact_match_count": sum(1 for item in exact_award_items if item.get("source_name") == "USASpending"),
+        "usaspending_relationship_match_count": sum(1 for item in relationship_items if item.get("source_name") == "USASpending"),
+        "external_corroboration_found": bool(tier_qualifying),
+        "local_context_only_evidence_count": len(local_context),
+        "external_checked_evidence_count": len(external_checked),
+        "tier2_eligible_evidence_count": len(tier_qualifying),
         "tier_qualifying_evidence": tier_qualifying,
         "identity_evidence": identity_items,
         "benign_evidence": benign_items,
@@ -585,11 +1035,11 @@ def summarize_confirmations(evidence: list[dict[str, Any]]) -> tuple[list[str], 
         source = item.get("source_name", "Source")
         etype = item.get("evidence_type", "")
         title = item.get("title") or item.get("raw_reference") or item.get("url") or "result"
-        if item.get("matched") and item.get("corroboration_scope") in TIER_TWO_CORROBORATION_SCOPES:
+        if tier2_eligible_evidence(item):
             confirms.append(f"{source}: {etype.replace('_', ' ')} lead ({title}; scope={item.get('corroboration_scope')})")
-        elif item.get("matched") and item.get("corroboration_scope") in IDENTITY_CORROBORATION_SCOPES:
+        elif item.get("matched") and is_external_checked_evidence(item) and item.get("corroboration_scope") in IDENTITY_CORROBORATION_SCOPES:
             confirms.append(f"{source}: identity or general award-history lead ({title}; anomaly relevance unresolved)")
-        elif item.get("matched") and item.get("corroboration_scope") == BENIGN_EXPLANATION_SCOPE:
+        elif item.get("matched") and is_external_checked_evidence(item) and item.get("corroboration_scope") == BENIGN_EXPLANATION_SCOPE:
             confirms.append(f"{source}: possible benign-explanation support ({title})")
         elif etype in {"no_match", "missing_api_key", "ambiguous_match"} or not item.get("matched"):
             not_confirms.append(f"{source}: {item.get('status', 'not checked')} ({item.get('notes', 'requires validation')})")
@@ -709,6 +1159,22 @@ def yes_no(value: bool) -> str:
     return "Yes" if value else "No"
 
 
+def tier2_rationale_lines(evidence: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for item in matching_public_evidence(evidence):
+        source = item.get("source_name") or item.get("source") or "External source"
+        why = evidence_note(item)
+        if not why:
+            continue
+        lines.extend(
+            [
+                f"- Source: {source}",
+                f"- Why it qualifies: {why}",
+            ]
+        )
+    return unique_preserve(lines)
+
+
 def write_memo(path: Path, identity: dict[str, Any], evidence: list[dict[str, Any]], confirms: list[str], not_confirms: list[str], tests: list[dict[str, Any]], tier_after: str, tier_rationale: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     table_rows = [
@@ -746,6 +1212,8 @@ def write_memo(path: Path, identity: dict[str, Any], evidence: list[dict[str, An
         "None available",
     )
     award_identifiers = format_list(identity.get("award_identifiers") or [], "None available")
+    tier2_lines = tier2_rationale_lines(evidence)
+    tier2_rationale_text = "\n".join(tier2_lines) if tier2_lines else "- Source: N/A\n- Why it qualifies: No Tier 2-eligible external source rationale was recorded."
     text = f"""# Public Corroboration Memo: {candidate_label}
 
 ## Status
@@ -782,8 +1250,15 @@ The worklist identifies this as a candidate for public corroboration based on co
 
 ## Tier rationale
 - Identity corroboration: {yes_no(corroboration["identity_corroborated"])}
+- Local candidate context available: {yes_no(corroboration["local_context_only_evidence_count"] > 0)}
+- External award-specific corroboration: {yes_no(corroboration["exact_award_match_found"])}
+- External relationship-specific corroboration: {yes_no(corroboration["relationship_match_found"])}
+- External anomaly-specific corroboration: {yes_no(corroboration["anomaly_context_match_found"])}
 - Anomaly-relevant corroboration: {yes_no(corroboration["anomaly_relevant_corroboration_found"])}
 - Benign explanation support: {yes_no(corroboration["benign_explanation_supported"])}
+{tier2_rationale_text}
+- Remaining uncertainty: Source leads still require analyst review against original award, subaward, modification, and entity records.
+- Possible benign explanation: Data-entry timing, reporting lag, award modification history, entity normalization, normal subcontracting, JV/affiliate context, or source-data limitations may explain the contract-data signal.
 - Why tier changed or did not change: {tier_rationale} The candidate requires analyst review.
 
 ## Limitations
@@ -811,6 +1286,14 @@ def candidate_corroboration_counts(all_evidence: list[dict[str, Any]]) -> Counte
             counts["anomaly_relevant"] += 1
         if analysis["benign_explanation_supported"]:
             counts["benign"] += 1
+        if analysis["exact_award_match_found"]:
+            counts["exact_award"] += 1
+        if analysis["relationship_match_found"]:
+            counts["relationship"] += 1
+        if analysis["local_context_only_evidence_count"] > 0:
+            counts["local_context"] += 1
+        if analysis["external_corroboration_found"]:
+            counts["external_corroboration"] += 1
     return counts
 
 
@@ -827,6 +1310,10 @@ def write_summary(path: Path, selected: pd.DataFrame, all_evidence: list[dict[st
         f"- Candidates with identity-only corroboration: {corroboration_counts.get('identity_only', 0):,}",
         f"- Candidates with anomaly-relevant corroboration: {corroboration_counts.get('anomaly_relevant', 0):,}",
         f"- Candidates with benign-explanation support: {corroboration_counts.get('benign', 0):,}",
+        f"- Candidates with exact award matches: {corroboration_counts.get('exact_award', 0):,}",
+        f"- Candidates with relationship-specific matches: {corroboration_counts.get('relationship', 0):,}",
+        f"- Candidates with local context only evidence: {corroboration_counts.get('local_context', 0):,}",
+        f"- Candidates with Tier 2-eligible external corroboration: {corroboration_counts.get('external_corroboration', 0):,}",
         f"- Candidates remaining Tier 3: {tier_counts.get('tier3', 0):,}",
         f"- Candidates suggested Tier 2: {tier_counts.get('tier2', 0):,}",
         "",
@@ -870,6 +1357,7 @@ def main() -> int:
 
     df = read_worklist(worklist_path)
     selected, score_col = select_candidates(df, args.limit, args.min_score)
+    selected = enrich_with_relationship_details(selected, output_dir)
 
     print(f"Loaded worklist rows: {len(df):,}")
     print(f"Columns: {', '.join(df.columns)}")
@@ -926,6 +1414,17 @@ def main() -> int:
                 "benign_explanation_supported": yes_no(corroboration["benign_explanation_supported"]).lower(),
                 "strongest_corroboration_scope": corroboration["strongest_corroboration_scope"],
                 "strongest_tier_relevance": corroboration["strongest_tier_relevance"],
+                "exact_award_match_found": yes_no(corroboration["exact_award_match_found"]).lower(),
+                "relationship_match_found": yes_no(corroboration["relationship_match_found"]).lower(),
+                "anomaly_context_match_found": yes_no(corroboration["anomaly_context_match_found"]).lower(),
+                "candidate_award_identifiers_used": "; ".join(identity.get("award_identifiers") or []),
+                "candidate_relationship_identifiers_used": "; ".join(identity.get("relationship_identifiers") or []),
+                "usaspending_exact_match_count": str(corroboration["usaspending_exact_match_count"]),
+                "usaspending_relationship_match_count": str(corroboration["usaspending_relationship_match_count"]),
+                "external_corroboration_found": yes_no(corroboration["external_corroboration_found"]).lower(),
+                "local_context_only_evidence_count": str(corroboration["local_context_only_evidence_count"]),
+                "external_checked_evidence_count": str(corroboration["external_checked_evidence_count"]),
+                "tier2_eligible_evidence_count": str(corroboration["tier2_eligible_evidence_count"]),
                 "possible_innocent_explanations": "; ".join(POSSIBLE_INNOCENT_EXPLANATIONS),
                 "innocent_explanations_tested": json.dumps(tests, sort_keys=True),
                 "unresolved_questions": "; ".join(unresolved),
@@ -944,8 +1443,9 @@ def main() -> int:
 
     enriched_df = pd.DataFrame(enriched_rows)
     if not enriched_df.empty:
-        ordered_cols = list(selected.columns) + [col for col in OUTPUT_COLUMNS if col not in selected.columns]
-        extra_cols = [col for col in enriched_df.columns if col not in ordered_cols]
+        internal_detail_cols = set(RELATIONSHIP_DETAIL_COLUMNS) | {f"detail_{col}" for col in RELATIONSHIP_DETAIL_COLUMNS}
+        ordered_cols = list(df.columns) + [col for col in OUTPUT_COLUMNS if col not in df.columns]
+        extra_cols = [col for col in enriched_df.columns if col not in ordered_cols and col not in internal_detail_cols]
         enriched_df = enriched_df[ordered_cols + extra_cols]
     enriched_path = output_dir / "public_corroboration_enriched.csv"
     enriched_df.to_csv(enriched_path, index=False, quoting=csv.QUOTE_MINIMAL)
@@ -959,6 +1459,7 @@ def main() -> int:
 
     if not args.offline:
         usaspending_evidence = [item for item in all_evidence if item.get("source_name") == "USASpending"]
+        usaspending_request_evidence = [item for item in usaspending_evidence if item.get("status") != "checked_local_usaspending_subaward_data"]
         usaspending_requests = {
             (
                 item.get("candidate_id", ""),
@@ -966,7 +1467,7 @@ def main() -> int:
                 item.get("subject_name", ""),
                 item.get("query", ""),
             )
-            for item in usaspending_evidence
+            for item in usaspending_request_evidence
         }
         usaspending_matched = sum(1 for item in usaspending_evidence if item.get("matched"))
         usaspending_unmatched = sum(1 for item in usaspending_evidence if item.get("evidence_type") in {"ambiguous_match", "no_match", "request_error"})

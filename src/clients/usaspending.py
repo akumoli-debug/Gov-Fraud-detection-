@@ -145,6 +145,7 @@ def result_match(item: dict[str, Any], query: str, query_type: str, entity_name:
 
 def no_result_record(query: str, url: str, status: str = "checked", notes: str = "No USASpending result returned for the candidate identity query.") -> dict[str, Any]:
     return {
+        "source": SOURCE_NAME,
         "source_name": SOURCE_NAME,
         "query": query,
         "url": url,
@@ -155,6 +156,7 @@ def no_result_record(query: str, url: str, status: str = "checked", notes: str =
         "match_basis": "no_match",
         "corroboration_scope": "none",
         "tier_relevance": "none",
+        "evidence_origin": "external_checked_source",
         "title": "",
         "snippet": "",
         "retrieved_at": utc_now(),
@@ -165,6 +167,7 @@ def no_result_record(query: str, url: str, status: str = "checked", notes: str =
 
 def request_error_record(query: str, url: str, status: str, error: str) -> dict[str, Any]:
     return {
+        "source": SOURCE_NAME,
         "source_name": SOURCE_NAME,
         "query": query,
         "url": url,
@@ -175,6 +178,7 @@ def request_error_record(query: str, url: str, status: str, error: str) -> dict[
         "match_basis": "no_match",
         "corroboration_scope": "none",
         "tier_relevance": "none",
+        "evidence_origin": "external_checked_source",
         "title": "",
         "snippet": "",
         "retrieved_at": utc_now(),
@@ -188,7 +192,10 @@ def search_award_or_recipient(award_id: str = "", entity_name: str = "", uei: st
     query = award_id or uei or entity_name
     url = display_url(query, query_type)
     if offline:
-        return [offline_record(SOURCE_NAME, query, url, "award_history")]
+        record = offline_record(SOURCE_NAME, query, url, "award_history")
+        record["source"] = SOURCE_NAME
+        record["evidence_origin"] = "search_url_only"
+        return [record]
     if not query:
         return [no_result_record(query, url, notes="No USAspending query value was available for this candidate identity.")]
 
@@ -223,6 +230,7 @@ def search_award_or_recipient(award_id: str = "", entity_name: str = "", uei: st
         title = " | ".join(part for part in [recipient_name, award] if part) or query
         evidence.append(
             {
+                "source": SOURCE_NAME,
                 "source_name": SOURCE_NAME,
                 "query": query,
                 "url": result_url(item, query, query_type),
@@ -233,6 +241,7 @@ def search_award_or_recipient(award_id: str = "", entity_name: str = "", uei: st
                 "match_basis": match_basis,
                 "corroboration_scope": corroboration_scope,
                 "tier_relevance": tier_relevance,
+                "evidence_origin": "external_checked_source",
                 "title": title,
                 "snippet": f"Award amount: {amount}; Agency: {agency}; Period: {start_date} to {end_date}; Recipient UEI: {recipient_uei}",
                 "retrieved_at": utc_now(),
