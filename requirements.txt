@@ -1,0 +1,11 @@
+# Core data pipeline
+pandas>=2.0
+
+# Streamlit dashboard
+streamlit>=1.35.0
+
+# HTTP clients used by the public corroboration workflow
+requests>=2.31
+
+# Optional: used by workflow tests
+pytest>=7.0
