@@ -3,13 +3,53 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import Any
+
+
+def _clean(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _norm_key_text(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def evidence_dedup_key(row: dict[str, Any]) -> tuple[str, ...]:
+    """Return a stable key for repeated source records."""
+    source = row.get("source_name") or row.get("source")
+    reference = row.get("url") or row.get("raw_reference") or row.get("official_source_id")
+    award_id = row.get("award_id") or row.get("raw_reference") or row.get("query") or row.get("title")
+    note = row.get("note") or row.get("notes")
+    return (
+        _clean(row.get("candidate_id")),
+        _clean(source),
+        _clean(reference),
+        _clean(award_id),
+        _clean(row.get("subject_uei")),
+        _clean(row.get("relationship_label")),
+        _clean(row.get("corroboration_scope")),
+        _norm_key_text(note),
+    )
+
+
+def deduplicate_records(evidence_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate evidence while preserving first-seen order."""
+    seen: set[tuple[str, ...]] = set()
+    deduped: list[dict[str, Any]] = []
+    for row in evidence_rows:
+        key = evidence_dedup_key(row)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(row)
+    return deduped
 
 
 def build_index(evidence_rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Group evidence rows by candidate_id."""
     index: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in evidence_rows:
+    for row in deduplicate_records(evidence_rows):
         cid = str(row.get("candidate_id", "")).strip()
         if cid:
             index[cid].append(row)

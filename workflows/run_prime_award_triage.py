@@ -13,11 +13,19 @@ import argparse
 import csv
 import re
 import string
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.triage_features import add_typology_scoring, filter_dhs
+from src.amount_reconciliation import infer_piid_from_award_key, reconcile_dataframe
 
 
 PRIME_CSV_PATTERNS = ("Contracts_PrimeTransactions", "PrimeTransactions")
@@ -360,6 +368,16 @@ def aggregate_by_award(primes: pd.DataFrame) -> pd.DataFrame:
         )
     else:
         grouped["best_available_value"] = pd.NA
+    grouped["candidate_type"] = "prime"
+    grouped["amount_at_issue"] = grouped["best_available_value"]
+    grouped["amount_at_issue_source"] = "prime_award_total/current/potential"
+    grouped["amount_at_issue_basis"] = "best_available_value for one contract_award_unique_key"
+    grouped["amount_at_issue_award_key"] = grouped["contract_award_unique_key"]
+    grouped["amount_at_issue_piid"] = grouped["contract_award_unique_key"].map(infer_piid_from_award_key)
+    grouped["amount_reconciliation_status"] = grouped["best_available_value"].map(lambda value: "ok" if pd.notna(value) else "unresolved")
+    grouped["amount_reconciliation_warning"] = grouped["amount_reconciliation_status"].map(
+        lambda status: "" if status == "ok" else "prime candidate missing amount provenance"
+    )
 
     uei_candidates = ["recipient_uei_first_non_empty", "recipient_uei"]
     name_candidates = ["recipient_name_first_non_empty", "recipient_name"]
@@ -547,6 +565,14 @@ def aggregate_entities(awards_scored: pd.DataFrame) -> pd.DataFrame:
                 "entity_name": name,
                 "award_count": award_count,
                 "total_dollars": round(total_dollars, 2),
+                "candidate_type": "entity",
+                "amount_at_issue": round(total_dollars, 2),
+                "amount_at_issue_source": "entity_aggregate",
+                "amount_at_issue_basis": f"aggregate across {award_count} awards",
+                "amount_at_issue_award_key": "",
+                "amount_at_issue_piid": "",
+                "amount_reconciliation_status": "ok" if award_count > 0 else "unresolved",
+                "amount_reconciliation_warning": "" if award_count > 0 else "entity aggregate missing award provenance",
                 "agencies": "; ".join(agencies[:5]),
                 "flagged_award_count": flagged_count,
                 "max_review_score": max_score,
@@ -577,7 +603,7 @@ def aggregate_entities(awards_scored: pd.DataFrame) -> pd.DataFrame:
 def select_candidates(
     awards_scored: pd.DataFrame,
     entities_scored: pd.DataFrame,
-    top_n: int = 100,
+    top_n: int | None = None,
 ) -> pd.DataFrame:
     """Top entities by entity_review_score, with per-entity aggregate flags attached."""
     if entities_scored.empty:
@@ -588,7 +614,8 @@ def select_candidates(
     ].copy()
     if candidates.empty:
         candidates = entities_scored.copy()
-    candidates = candidates.head(top_n)
+    if top_n is not None:
+        candidates = candidates.head(top_n)
 
     # Attach aggregate boolean flag columns from award level
     flag_cols = [col for col in FLAG_WEIGHTS if col in awards_scored.columns]
@@ -606,6 +633,7 @@ def select_candidates(
             candidates = candidates.merge(flag_agg, on="recipient_uei", how="left")
 
     candidates = candidates.rename(columns={"recipient_uei": "entity_uei"})
+    candidates["candidate_type"] = "entity"
     candidates["public_corroboration_next_steps"] = DEFAULT_PUBLIC_CHECKS
     return candidates
 
@@ -873,10 +901,20 @@ def write_prime_findings(
 # Main entry point
 # ---------------------------------------------------------------------------
 
-def run(raw_dir: Path, output_dir: Path) -> int:
+def run(
+    raw_dir: Path,
+    output_dir: Path,
+    dhs_only: bool = True,
+    min_award_amount: float = 1_000_000,
+    limit: int | None = None,
+    top_n: int | None = None,
+) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     primes, labels, warnings = load_prime_frames(raw_dir)
+    if limit is not None and not primes.empty:
+        primes = primes.head(max(limit, 0)).copy()
+        warnings.append(f"Input rows limited by --limit to {len(primes):,} prime rows.")
 
     if primes.empty:
         msg = f"No prime transaction CSV files were loaded from {raw_dir}"
@@ -892,10 +930,27 @@ def run(raw_dir: Path, output_dir: Path) -> int:
         print("Prime transaction files are missing required contract_award_unique_key column.")
         return 1
 
+    primes, removed_non_dhs = filter_dhs(primes, dhs_only=dhs_only)
+    if dhs_only:
+        warnings.append(f"DHS-only filter removed {removed_non_dhs:,} non-DHS prime transaction rows.")
+    if primes.empty:
+        msg = "No DHS prime transaction rows remained after the DHS-only filter."
+        write_csv(pd.DataFrame(), output_dir / "prime_awards_scored.csv")
+        write_csv(pd.DataFrame(), output_dir / "prime_entities_scored.csv")
+        write_csv(pd.DataFrame(), output_dir / "prime_candidates_for_public_corroboration.csv")
+        write_schema_profile(output_dir, pd.DataFrame(), labels, pd.DataFrame(), warnings + [msg])
+        write_prime_findings(output_dir, pd.DataFrame(), pd.DataFrame(), warnings + [msg])
+        print(msg)
+        return 0
+
     award_agg = aggregate_by_award(primes)
-    awards_scored = score_awards(award_agg)
+    awards_scored = add_typology_scoring(score_awards(award_agg), min_award_amount=min_award_amount)
+    awards_scored, amount_warnings = reconcile_dataframe(awards_scored)
     entities_scored = aggregate_entities(awards_scored)
-    candidates = select_candidates(awards_scored, entities_scored, top_n=100)
+    entities_scored = add_typology_scoring(entities_scored, min_award_amount=min_award_amount)
+    entities_scored, entity_amount_warnings = reconcile_dataframe(entities_scored)
+    amount_warnings = pd.concat([amount_warnings, entity_amount_warnings], ignore_index=True, sort=False)
+    candidates = select_candidates(awards_scored, entities_scored, top_n=top_n)
 
     # Drop internal helper columns before writing
     drop_cols = [c for c in ["_norm_uei", "_norm_name"] if c in awards_scored.columns]
@@ -905,6 +960,7 @@ def run(raw_dir: Path, output_dir: Path) -> int:
     write_csv(awards_out, output_dir / "prime_awards_scored.csv")
     write_csv(entities_scored, output_dir / "prime_entities_scored.csv")
     write_csv(candidates, output_dir / "prime_candidates_for_public_corroboration.csv")
+    write_csv(amount_warnings, output_dir / "amount_reconciliation_warnings.csv")
     write_prime_findings(output_dir, awards_scored, entities_scored, warnings)
 
     print(f"Prime transaction rows loaded: {len(primes):,}")
@@ -915,6 +971,7 @@ def run(raw_dir: Path, output_dir: Path) -> int:
     print(f"Wrote {output_dir / 'prime_awards_scored.csv'}")
     print(f"Wrote {output_dir / 'prime_entities_scored.csv'}")
     print(f"Wrote {output_dir / 'prime_candidates_for_public_corroboration.csv'}")
+    print(f"Wrote {output_dir / 'amount_reconciliation_warnings.csv'}")
     print(f"Wrote {output_dir / 'prime_findings.md'}")
     return 0
 
@@ -933,12 +990,17 @@ def parse_args() -> argparse.Namespace:
         default=Path("outputs"),
         help="Directory for generated outputs.",
     )
+    parser.add_argument("--dhs-only", dest="dhs_only", action="store_true", default=True, help="Restrict triage to DHS awards. Default for this project.")
+    parser.add_argument("--no-dhs-only", dest="dhs_only", action="store_false", help="Include non-DHS awards.")
+    parser.add_argument("--min-award-amount", type=float, default=1_000_000, help="High-value review amount used for prioritization.")
+    parser.add_argument("--limit", type=int, default=None, help="Maximum raw rows to process. Defaults to all rows.")
+    parser.add_argument("--top-n", type=int, default=None, help="Optional cap on candidate rows written by this stage. Defaults to all candidates.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    return run(args.raw_dir, args.output_dir)
+    return run(args.raw_dir, args.output_dir, args.dhs_only, args.min_award_amount, args.limit, args.top_n)
 
 
 if __name__ == "__main__":

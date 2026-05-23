@@ -41,6 +41,9 @@ if _REPO_ROOT not in sys.path:
 from src.reviewer.models import ReviewCandidate, from_enriched_row
 from src.reviewer.load_inputs import load_enriched, load_evidence, load_master_candidates, load_worklist
 from src.reviewer.evidence_index import build_index, summarize_for_candidate
+from src.reviewer.materiality import DEFAULT_MATERIALITY_THRESHOLD, apply_materiality
+from src.reviewer.dhs_linkage import apply_dhs_linkage
+from src.reviewer.deeper_research import apply_deeper_research
 from src.reviewer.review_rules import apply_rules
 from src.reviewer.exports import write_all
 from src.reviewer.safety import check as safety_check, SafetyViolation
@@ -57,10 +60,26 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _supplemental_rows_by_candidate(
+    master_rows: list[dict],
+    worklist_rows: list[dict],
+) -> dict[str, dict[str, dict]]:
+    grouped: dict[str, dict[str, dict]] = {}
+    for label, rows in (("master", master_rows), ("worklist", worklist_rows)):
+        for row in rows:
+            cid = str(row.get("candidate_id", "")).strip()
+            if not cid:
+                continue
+            grouped.setdefault(cid, {})[label] = row
+    return grouped
+
+
 def build_candidates(
     enriched_rows: list[dict],
     evidence_index: dict,
     strict_safety: bool,
+    min_high_priority_amount: float = DEFAULT_MATERIALITY_THRESHOLD,
+    supplemental_by_candidate: dict[str, dict[str, dict]] | None = None,
 ) -> list[ReviewCandidate]:
     candidates: list[ReviewCandidate] = []
     for row in enriched_rows:
@@ -73,9 +92,20 @@ def build_candidates(
         rc.checked_source_count = summary["checked_source_count"]
         rc.matched_source_count = summary["matched_source_count"]
         rc.top_evidence_snippets = summary["top_evidence_snippets"]
+        rc.evidence_records = summary.get("all_records", [])
+
+        supplemental_rows = (supplemental_by_candidate or {}).get(rc.candidate_id, {})
+        apply_dhs_linkage(rc, supplemental_rows=supplemental_rows)
+
+        apply_materiality(
+            rc,
+            threshold=min_high_priority_amount,
+            supplemental_rows=supplemental_rows,
+        )
 
         # Apply routing rules
         apply_rules(rc)
+        apply_deeper_research(rc)
 
         # Safety scan the recommended label/next step
         try:
@@ -110,13 +140,22 @@ def run_mode1(args: argparse.Namespace) -> None:
 
     evidence_rows = load_evidence(input_dir)
     evidence_index = build_index(evidence_rows)
+    master_rows = load_master_candidates(args.master_candidates) if args.master_candidates else []
+    worklist_rows = load_worklist(args.worklist) if args.worklist else []
+    supplemental_by_candidate = _supplemental_rows_by_candidate(master_rows, worklist_rows)
 
     logger.info(
         "Building reviewer candidates from %d enriched rows, %d evidence records",
         len(enriched_rows), len(evidence_rows),
     )
 
-    candidates = build_candidates(enriched_rows, evidence_index, strict_safety)
+    candidates = build_candidates(
+        enriched_rows,
+        evidence_index,
+        strict_safety,
+        min_high_priority_amount=args.min_high_priority_amount,
+        supplemental_by_candidate=supplemental_by_candidate,
+    )
     logger.info("Produced %d ReviewCandidate objects", len(candidates))
 
     run_meta = {
@@ -125,10 +164,19 @@ def run_mode1(args: argparse.Namespace) -> None:
         "input_dir": input_dir,
         "enriched_rows": len(enriched_rows),
         "evidence_records": len(evidence_rows),
+        "master_candidate_rows": len(master_rows),
+        "worklist_rows": len(worklist_rows),
         "candidates": len(candidates),
+        "min_high_priority_amount": args.min_high_priority_amount,
     }
 
-    paths = write_all(candidates, output_dir, run_meta, strict_safety=strict_safety)
+    paths = write_all(
+        candidates,
+        output_dir,
+        run_meta,
+        strict_safety=strict_safety,
+        min_high_priority_amount=args.min_high_priority_amount,
+    )
 
     logger.info("Reviewer outputs written to: %s", output_dir)
     for name, path in paths.items():
@@ -214,6 +262,12 @@ def parse_args() -> argparse.Namespace:
         "--strict-safety",
         action="store_true",
         help="Abort on any restricted-phrase violation instead of logging.",
+    )
+    parser.add_argument(
+        "--min-high-priority-amount",
+        type=float,
+        default=DEFAULT_MATERIALITY_THRESHOLD,
+        help="Minimum amount at issue required for high-priority agency-file review export.",
     )
     return parser.parse_args()
 

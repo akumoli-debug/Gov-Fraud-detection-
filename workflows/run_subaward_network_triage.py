@@ -20,6 +20,13 @@ from typing import Any
 
 import pandas as pd
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.triage_features import add_typology_scoring, filter_dhs
+from src.amount_reconciliation import infer_piid_from_award_key, reconcile_dataframe
+
 
 SUBAWARD_PREFIX = "Contracts_Subawards_"
 PRIME_PREFIX = "Contracts_PrimeTransactions_"
@@ -477,30 +484,108 @@ def add_relationship_features(
         & (joined["_subaward_action_date"] < joined["prime_first_action_date"])
     )
 
-    joined["cumulative_subawards_for_loaded_prime"] = joined.groupby("prime_award_unique_key")["_subaward_amount"].transform(
+    prime_uei_for_self_check = joined["normalized_prime_awardee_uei"].mask(
+        joined["normalized_prime_awardee_uei"].eq(""),
+        joined.get("normalized_loaded_prime_uei", pd.Series("", index=joined.index)),
+    )
+    joined["same_prime_and_sub_uei"] = (
+        prime_uei_for_self_check.ne("")
+        & prime_uei_for_self_check.eq(joined["normalized_subawardee_uei"])
+    )
+    joined["zero_dollar_subaward_record"] = joined["_subaward_amount"].isna() | joined["_subaward_amount"].le(0)
+    joined["same_uei_zero_dollar_data_quality_artifact"] = (
+        joined["zero_dollar_subaward_record"].astype(bool)
+        & joined["same_prime_and_sub_uei"].astype(bool)
+    )
+    joined["zero_dollar_same_uei_artifact"] = joined["same_uei_zero_dollar_data_quality_artifact"]
+    duplicate_keys = ["prime_award_unique_key", "subaward_number", "_subaward_amount", "_subaward_action_date"]
+    for col in duplicate_keys:
+        if col not in joined.columns:
+            joined[col] = ""
+    duplicate_group = joined.duplicated(subset=duplicate_keys, keep=False)
+    joined["_duplicate_non_self_uei"] = ~joined["same_prime_and_sub_uei"].astype(bool) & joined["normalized_subawardee_uei"].ne("")
+    duplicate_has_distinct_non_self_uei = joined.groupby(duplicate_keys, dropna=False)["_duplicate_non_self_uei"].transform(
+        lambda values: values.astype(bool).any()
+    )
+    joined["probable_duplicate_self_reporting_artifact"] = (
+        joined["same_prime_and_sub_uei"].astype(bool)
+        & joined["_subaward_amount"].gt(0).fillna(False)
+        & duplicate_group
+        & duplicate_has_distinct_non_self_uei.astype(bool)
+    )
+    joined["excluded_from_cumulative_subaward_totals"] = joined["probable_duplicate_self_reporting_artifact"]
+    joined["excluded_from_ratio"] = joined["probable_duplicate_self_reporting_artifact"]
+    joined["exclusion_reason"] = joined["probable_duplicate_self_reporting_artifact"].map(
+        lambda value: "probable_duplicate_self_reporting_artifact" if bool(value) else ""
+    )
+    joined["excluded_duplicate_self_subaward_amount"] = joined["_subaward_amount"].where(
+        joined["probable_duplicate_self_reporting_artifact"],
+        0,
+    )
+    joined["subaward_amount_counted_for_cumulative"] = joined["_subaward_amount"].mask(
+        joined["probable_duplicate_self_reporting_artifact"],
+        0,
+    )
+
+    joined["cumulative_subawards_for_loaded_prime"] = joined.groupby("prime_award_unique_key")["subaward_amount_counted_for_cumulative"].transform(
         lambda values: values.sum(min_count=1)
     )
+    joined["deduped_cumulative_subaward_amount"] = joined["cumulative_subawards_for_loaded_prime"]
     joined["subaward_amount_exceeds_loaded_prime_value"] = (
         joined["_subaward_amount"].notna()
+        & joined["_subaward_amount"].gt(0)
         & joined["best_available_prime_value"].notna()
         & (joined["_subaward_amount"] > joined["best_available_prime_value"])
     )
     joined["cumulative_subawards_exceed_prime_value"] = (
+        ~joined["zero_dollar_subaward_record"].astype(bool)
+        &
         joined["cumulative_subawards_for_loaded_prime"].notna()
         & joined["best_available_prime_value"].notna()
         & (joined["cumulative_subawards_for_loaded_prime"] > joined["best_available_prime_value"])
     )
-    joined["pass_through_ratio"] = joined["cumulative_subawards_for_loaded_prime"] / joined["best_available_prime_value"]
-    joined.loc[joined["best_available_prime_value"].isna() | (joined["best_available_prime_value"] <= 0), "pass_through_ratio"] = pd.NA
-    joined["high_pass_through_ratio_80"] = joined["pass_through_ratio"].ge(0.80).fillna(False)
-    joined["high_pass_through_ratio_95"] = joined["pass_through_ratio"].ge(0.95).fillna(False)
-    joined["high_pass_through_ratio_100"] = joined["pass_through_ratio"].ge(1.00).fillna(False)
+    joined["subaward_to_prime_ratio_raw"] = joined["_subaward_amount"] / joined["best_available_prime_value"]
+    joined["subaward_to_prime_ratio_deduped"] = joined["cumulative_subawards_for_loaded_prime"] / joined["best_available_prime_value"]
+    invalid_denominator = joined["best_available_prime_value"].isna() | joined["best_available_prime_value"].le(0)
+    joined.loc[invalid_denominator | joined["zero_dollar_subaward_record"].astype(bool), "subaward_to_prime_ratio_raw"] = pd.NA
+    joined.loc[invalid_denominator | joined["zero_dollar_subaward_record"].astype(bool), "subaward_to_prime_ratio_deduped"] = pd.NA
+    joined["pass_through_ratio"] = joined["subaward_to_prime_ratio_deduped"]
+    joined["subaward_to_prime_ratio"] = joined["_subaward_amount"] / joined["best_available_prime_value"]
+    joined.loc[invalid_denominator | joined["zero_dollar_subaward_record"].astype(bool), "subaward_to_prime_ratio"] = pd.NA
+    joined["ratio_calculation_status"] = "calculated"
+    joined.loc[invalid_denominator, "ratio_calculation_status"] = "not_calculated_due_to_missing_or_zero_prime_value"
+    joined.loc[joined["zero_dollar_subaward_record"].astype(bool), "ratio_calculation_status"] = "not_calculated_due_to_missing_or_zero_subaward_amount"
+    joined["pass_through_review_flag"] = (
+        joined["subaward_to_prime_ratio"].ge(0.50).fillna(False)
+        | joined["pass_through_ratio"].ge(0.50).fillna(False)
+    ) & ~joined["zero_dollar_subaward_record"].astype(bool)
+    joined["high_pass_through_ratio_80"] = joined["pass_through_ratio"].ge(0.80).fillna(False) & ~joined["zero_dollar_subaward_record"].astype(bool)
+    joined["high_pass_through_ratio_95"] = joined["pass_through_ratio"].ge(0.95).fillna(False) & ~joined["zero_dollar_subaward_record"].astype(bool)
+    joined["high_pass_through_ratio_100"] = joined["pass_through_ratio"].ge(1.00).fillna(False) & ~joined["zero_dollar_subaward_record"].astype(bool)
     joined["high_pass_through_ratio"] = joined["high_pass_through_ratio_80"]
-
-    joined["same_prime_and_sub_uei"] = (
-        joined["normalized_prime_awardee_uei"].ne("")
-        & joined["normalized_prime_awardee_uei"].eq(joined["normalized_subawardee_uei"])
+    partner_keys = ["normalized_prime_awardee_uei", "normalized_subawardee_uei"]
+    joined["repeated_partner_count"] = joined.groupby(partner_keys, dropna=False)["prime_award_unique_key"].transform("count")
+    joined["workshare_review_needed"] = joined["pass_through_review_flag"]
+    joined["matched_prime_award_unique_key"] = joined["prime_award_unique_key"]
+    joined["matched_prime_piid"] = joined["prime_award_unique_key"].map(infer_piid_from_award_key)
+    joined["prime_award_piid"] = joined["matched_prime_piid"]
+    joined["subaward_amount"] = joined["_subaward_amount"]
+    joined["raw_subaward_amount"] = joined["_subaward_amount"]
+    joined["prime_award_total_for_matched_key"] = joined["best_available_prime_value"]
+    joined["amount_at_issue"] = joined["_subaward_amount"].fillna(0)
+    joined["amount_at_issue_source"] = "subaward_amount"
+    joined["amount_at_issue_basis"] = "subaward relationship amount for exact matched prime award key"
+    joined["amount_at_issue_award_key"] = joined["matched_prime_award_unique_key"]
+    joined["amount_at_issue_piid"] = joined["matched_prime_piid"]
+    joined["amount_reconciliation_status"] = joined.apply(
+        lambda row: "ok" if str(row.get("prime_award_unique_key", "")).strip() and pd.notna(row.get("_subaward_amount")) and row.get("_subaward_amount", 0) > 0 else "unresolved",
+        axis=1,
     )
+    joined["amount_reconciliation_warning"] = joined.apply(
+        lambda row: "" if row.get("amount_reconciliation_status") == "ok" else "relationship candidate missing award-key provenance or positive subaward amount",
+        axis=1,
+    )
+
     joined["same_prime_and_sub_parent_uei"] = (
         joined["normalized_prime_awardee_parent_uei"].ne("")
         & joined["normalized_prime_awardee_parent_uei"].eq(joined["normalized_subawardee_parent_uei"])
@@ -541,8 +626,9 @@ def add_relationship_features(
     joined["relationship_review_category"] = joined.apply(review_category, axis=1)
     joined["why_surfaced"] = joined.apply(why_surfaced, axis=1)
     joined["innocent_explanations_to_test"] = joined.apply(innocent_explanations, axis=1)
+    joined["innocent_explanation"] = "JV/mentor-protege/8(a)/tribal structure may legally explain relationship; review actual workshare."
     joined["public_sources_to_check_next"] = joined.apply(public_sources_next, axis=1)
-    return joined.drop(columns=["_prime_join_indicator"], errors="ignore")
+    return joined.drop(columns=["_prime_join_indicator", "_duplicate_non_self_uei"], errors="ignore")
 
 
 def ensure_join_columns(df: pd.DataFrame) -> None:
@@ -648,6 +734,10 @@ def flag_weak_competition(row: pd.Series) -> bool:
 def data_quality_warning(row: pd.Series, prime_matching_incomplete: bool) -> str:
     if not row.get("prime_key_matched_loaded_primes", False):
         return "UNMATCHED_PRIME_KEY_LOADED_PRIME_PARTS_INCOMPLETE" if prime_matching_incomplete else "UNMATCHED_PRIME_KEY"
+    if row.get("same_uei_zero_dollar_data_quality_artifact", False):
+        return "SAME_UEI_ZERO_DOLLAR_DATA_QUALITY_ARTIFACT"
+    if row.get("zero_dollar_subaward_record", False):
+        return "ZERO_DOLLAR_SUBAWARD_RECORD"
     if row.get("subaward_amount_exceeds_loaded_prime_value", False):
         if prime_matching_incomplete:
             return "SUBAWARD_AMOUNT_EXCEEDS_LOADED_PRIME_VALUE_BUT_PRIME_PARTS_INCOMPLETE"
@@ -672,7 +762,7 @@ def signal_count(row: pd.Series) -> int:
         "prime_weak_competition_supporting_signal",
     ]
     count = sum(bool(row.get(signal, False)) for signal in signals)
-    high_pass = bool(row.get("high_pass_through_ratio", False))
+    high_pass = bool(row.get("high_pass_through_ratio", False)) or bool(row.get("pass_through_review_flag", False))
     if high_pass and count > 0:
         count += 1
     return count
@@ -691,7 +781,7 @@ def review_category(row: pd.Series) -> str:
             "officer_overlap_prime_sub",
         ]
     )
-    pass_through_plus = bool(row.get("high_pass_through_ratio", False)) and any(
+    pass_through_plus = (bool(row.get("high_pass_through_ratio", False)) or bool(row.get("pass_through_review_flag", False))) and any(
         bool(row.get(signal, False))
         for signal in [
             "prime_setaside_with_large_noneligible_subawardee",
@@ -704,7 +794,7 @@ def review_category(row: pd.Series) -> str:
     )
     if convergent or shared_control or pass_through_plus:
         return "CANDIDATE_FOR_PUBLIC_CORROBORATION"
-    if row.get("high_pass_through_ratio", False):
+    if row.get("high_pass_through_ratio", False) or row.get("pass_through_review_flag", False):
         return "HIGH_PASS_THROUGH_CONTEXT_ONLY_REQUIRES_CORROBORATION"
     return "NO_CONVERGENT_PUBLIC_REVIEW_SIGNAL"
 
@@ -713,11 +803,15 @@ def why_surfaced(row: pd.Series) -> str:
     reasons: list[str] = []
     reason_map = {
         "subaward_before_prime_action_date": "subaward date precedes loaded prime first action date",
+        "zero_dollar_subaward_record": "zero-dollar subaward record preserved as a data-quality anomaly",
+        "same_uei_zero_dollar_data_quality_artifact": "same UEI appears for prime and subawardee on a zero-dollar row; this is a data-quality artifact and not subcontracting evidence",
         "subaward_amount_exceeds_loaded_prime_value": "subaward amount exceeds loaded prime value",
         "cumulative_subawards_exceed_prime_value": "cumulative subawards exceed loaded prime value",
+        "probable_duplicate_self_reporting_artifact": "same prime/subaward identifiers and amount/date appear duplicated, with the same-UEI row excluded from cumulative subaward totals unless separately validated",
         "high_pass_through_ratio_80": "cumulative subawards are at least 80% of loaded prime value",
         "high_pass_through_ratio_95": "cumulative subawards are at least 95% of loaded prime value",
         "high_pass_through_ratio_100": "cumulative subawards are at least 100% of loaded prime value",
+        "pass_through_review_flag": "subaward or cumulative subawards are at least 50% of loaded prime value, requiring workshare review",
         "same_prime_and_sub_uei": "prime and subawardee have the same UEI",
         "same_prime_and_sub_parent_uei": "prime and subawardee share parent UEI",
         "same_prime_and_sub_normalized_address": "prime and subawardee share normalized address",
@@ -744,6 +838,8 @@ def innocent_explanations(row: pd.Series) -> str:
     ]
     if row.get("data_quality_warning"):
         explanations.append("incomplete prime file parts or loaded value fields that do not reflect the full award lifecycle")
+    if row.get("same_uei_zero_dollar_data_quality_artifact"):
+        explanations.append("same-UEI zero-dollar rows can be source-system artifacts and should not be treated as subcontracting, pass-through, or ratio evidence")
     if row.get("prime_setaside_with_large_noneligible_subawardee"):
         explanations.append("subawardee eligibility text may be missing, stale, or recorded under an affiliate")
     return "; ".join(explanations)
@@ -1056,9 +1152,22 @@ def write_no_input_outputs(
     (output_dir / "subaward_findings.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def run(raw_dir: Path, output_dir: Path) -> int:
+def run(
+    raw_dir: Path,
+    output_dir: Path,
+    dhs_only: bool = True,
+    min_award_amount: float = 1_000_000,
+    limit: int | None = None,
+    top_n: int | None = None,
+) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     subawards, primes, sub_sources, prime_sources, warnings = load_contract_frames(raw_dir)
+    if limit is not None:
+        if not subawards.empty:
+            subawards = subawards.head(max(limit, 0)).copy()
+        if not primes.empty:
+            primes = primes.head(max(limit, 0)).copy()
+        warnings.append(f"Input rows limited by --limit to {max(limit, 0):,} rows per loaded file type.")
     part_incomplete, part_warnings = prime_part_warnings(prime_sources)
     warnings.extend(part_warnings)
 
@@ -1090,12 +1199,20 @@ def run(raw_dir: Path, output_dir: Path) -> int:
         warnings,
         prime_matching_incomplete,
     )
-    scored = add_relationship_features(subawards, prime_agg, prime_matching_incomplete)
+    scored = add_typology_scoring(
+        add_relationship_features(subawards, prime_agg, prime_matching_incomplete),
+        min_award_amount=min_award_amount,
+    )
+    scored, amount_warnings = reconcile_dataframe(scored)
+    scored, removed_non_dhs = filter_dhs(scored, dhs_only=dhs_only)
+    if dhs_only:
+        warnings.append(f"DHS-only filter removed {removed_non_dhs:,} non-DHS subaward relationship rows.")
     nodes, edges = build_graph(scored)
 
     scored_path = output_dir / "subaward_relationships_scored.csv"
     candidates_path = output_dir / "subaward_candidates_for_public_corroboration.csv"
     write_csv(scored, scored_path)
+    write_csv(amount_warnings, output_dir / "amount_reconciliation_warnings.csv")
     write_csv(nodes, output_dir / "entity_network_nodes.csv")
     write_csv(edges, output_dir / "entity_network_edges.csv")
     candidates = scored[
@@ -1103,6 +1220,8 @@ def run(raw_dir: Path, output_dir: Path) -> int:
             ["CANDIDATE_FOR_PUBLIC_CORROBORATION", "DATA_QUALITY_WARNING_REQUIRES_SOURCE_VALIDATION"]
         )
     ].copy()
+    if top_n is not None:
+        candidates = candidates.nlargest(max(top_n, 0), "priority_score") if "priority_score" in candidates.columns else candidates.head(max(top_n, 0))
     write_csv(candidates, candidates_path)
     write_findings(output_dir, scored, warnings, prime_matching_incomplete)
 
@@ -1110,6 +1229,7 @@ def run(raw_dir: Path, output_dir: Path) -> int:
     print(f"Wrote {output_dir / 'entity_network_edges.csv'}")
     print(f"Wrote {output_dir / 'entity_network_nodes.csv'}")
     print(f"Wrote {candidates_path}")
+    print(f"Wrote {output_dir / 'amount_reconciliation_warnings.csv'}")
     print(f"Wrote {output_dir / 'subaward_findings.md'}")
     print(f"Wrote {output_dir / 'schema_profile_subawards.md'}")
     return 0
@@ -1119,12 +1239,17 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run public-source subaward relationship triage.")
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"), help="Directory containing raw CSV and zip files.")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"), help="Directory for generated outputs.")
+    parser.add_argument("--dhs-only", dest="dhs_only", action="store_true", default=True, help="Restrict triage to DHS awards. Default for this project.")
+    parser.add_argument("--no-dhs-only", dest="dhs_only", action="store_false", help="Include non-DHS awards.")
+    parser.add_argument("--min-award-amount", type=float, default=1_000_000, help="High-value review amount used for prioritization.")
+    parser.add_argument("--limit", type=int, default=None, help="Maximum raw rows to process. Defaults to all rows.")
+    parser.add_argument("--top-n", type=int, default=None, help="Optional cap on candidate rows written by this stage. Defaults to all candidates.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    return run(args.raw_dir, args.output_dir)
+    return run(args.raw_dir, args.output_dir, args.dhs_only, args.min_award_amount, args.limit, args.top_n)
 
 
 if __name__ == "__main__":

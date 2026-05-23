@@ -29,8 +29,36 @@ _SUBSTANTIVE_PATTERNS = [
     r"\bstandard practice\b",
     r"\badministrative error\b",
     r"\bdata entry\b",
+    r"\bsame uei\b",
+    r"\bjoint venture\b",
+    r"\bjv\b",
+    r"\bmentor[- ]protege\b",
+    r"\bidv\b",
+    r"\bdelivery order\b",
+    r"\breporting lag\b",
+    r"\bmodification timing\b",
+    r"\baffiliate\b",
+    r"\bsystems integrator\b",
+    r"\bdisaster response\b",
+    r"\blimited public web presence\b",
 ]
 _COMPILED = [re.compile(p, re.IGNORECASE) for p in _SUBSTANTIVE_PATTERNS]
+
+_BENIGN_REASON_PATTERNS: list[tuple[str, str, str]] = [
+    ("same UEI", r"\bsame uei\b", "strong"),
+    ("same normalized legal name", r"\bsame (normalized )?(legal )?name\b|near-identical.*name", "strong"),
+    ("shared registered-agent or business address", r"\b(shared|common) (registered[- ]agent |business )?address\b", "moderate"),
+    ("normal JV or mentor-protege structure", r"\b(joint venture|mentor[- ]protege|jv)\b", "moderate"),
+    ("known IDV / delivery-order value mismatch", r"\b(idv|delivery order).*(mismatch|value)\b", "moderate"),
+    ("reporting lag", r"\breporting lag\b", "weak"),
+    ("incomplete loaded prime transactions", r"\bincomplete loaded prime transactions?\b", "weak"),
+    ("award modification timing", r"\baward modification timing\b|\bmodification timing\b", "weak"),
+    ("parent/subsidiary or affiliate relationship", r"\b(parent|subsidiary|affiliate)\b", "moderate"),
+    ("normal systems-integrator subcontracting", r"\bsystems integrator\b", "weak"),
+    ("disaster-response urgent procurement context", r"\bdisaster[- ]response\b|\burgent procurement\b", "weak"),
+    ("small private vendor with limited public web presence", r"\blimited public web presence\b|\bsmall private vendor\b", "weak"),
+]
+_STRENGTH_ORDER = {"none": 0, "weak": 1, "moderate": 2, "strong": 3}
 
 
 def is_empty(text: str) -> bool:
@@ -71,6 +99,59 @@ def parse_explanations(row: dict[str, Any]) -> dict[str, Any]:
         "is_substantive": substantive,
         "explanation_text": raw_benign,
         "unresolved_text": raw_unresolved,
+    }
+
+
+def evaluate_benign_explanations(
+    row: dict[str, Any],
+    extra_text: str = "",
+    forced_reasons: list[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """
+    Evaluate possible innocent explanations as an explicit scoring step.
+
+    Returns:
+      - benign_explanation_supported: bool
+      - benign_explanation_strength: none / weak / moderate / strong
+      - benign_explanation_reasons: list[str]
+    """
+    parsed = parse_explanations(row)
+    combined = " ".join(
+        str(v or "")
+        for v in (
+            parsed.get("explanation_text"),
+            parsed.get("unresolved_text"),
+            row.get("flag_groups_hit"),
+            row.get("flags_fired"),
+            row.get("why_flagged_plain_english"),
+            extra_text,
+        )
+    )
+    reasons: list[str] = []
+    strength = "none"
+
+    for label, pattern, pattern_strength in _BENIGN_REASON_PATTERNS:
+        if re.search(pattern, combined, re.IGNORECASE):
+            reasons.append(label)
+            if _STRENGTH_ORDER[pattern_strength] > _STRENGTH_ORDER[strength]:
+                strength = pattern_strength
+
+    for label, forced_strength in forced_reasons or []:
+        if label not in reasons:
+            reasons.append(label)
+        if _STRENGTH_ORDER.get(forced_strength, 0) > _STRENGTH_ORDER[strength]:
+            strength = forced_strength
+
+    if parsed["is_substantive"] and strength == "none":
+        strength = "weak"
+        if parsed["explanation_text"]:
+            reasons.append(parsed["explanation_text"])
+
+    supported = strength in {"moderate", "strong"} or str(row.get("benign_explanation_supported", "")).strip().lower() in ("true", "1", "yes")
+    return {
+        "benign_explanation_supported": supported,
+        "benign_explanation_strength": strength,
+        "benign_explanation_reasons": reasons,
     }
 
 

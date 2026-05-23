@@ -8,13 +8,19 @@ from typing import Sequence
 # Phrases that must never appear in reviewer-facing output.
 RESTRICTED_PHRASES: list[str] = [
     "fraudulent",
-    "fraud",
+    "confirmed fraud",
+    "fraud confirmed",
+    "confirms fraud",
+    "fraudster",
+    "fraudsters",
     "criminal",
     "criminality",
     "guilty",
     "guilt",
+    "liable",
     "illegal",
     "illegally",
+    "illegal scheme",
     "corrupt",
     "corruption",
     "bribery",
@@ -26,7 +32,6 @@ RESTRICTED_PHRASES: list[str] = [
     "falsified",
     "falsification",
     "misconduct",
-    "wrongdoing",
     "wrongful",
     "malfeasance",
     "bad actor",
@@ -75,6 +80,14 @@ def check(text: str, strict: bool = False, context: str = "") -> list[str]:
         label = f" [{context}]" if context else ""
         raise SafetyViolation(violations)
     return violations
+
+
+def redact_restricted(text: str) -> str:
+    """Replace restricted phrases in reviewer-facing prose with a neutral marker."""
+    redacted = text
+    for phrase, pattern in _PATTERNS:
+        redacted = pattern.sub("[restricted safety term redacted]", redacted)
+    return redacted
 
 
 def safe_join(parts: Sequence[str], strict: bool = False, context: str = "") -> str:

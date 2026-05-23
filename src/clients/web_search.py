@@ -6,7 +6,15 @@ import os
 from typing import Any
 from urllib.parse import urlparse
 
-from .common import build_url, get_json, has_key, missing_key_record, offline_record, utc_now
+from .common import (
+    build_url,
+    comet_mode_record,
+    get_json,
+    has_key,
+    missing_key_record,
+    offline_record,
+    utc_now,
+)
 
 
 SOURCE_NAME = "Web search"
@@ -16,14 +24,27 @@ def search(query: str, evidence_type: str = "web_presence", offline: bool = Fals
     serp_key = os.getenv("SERPAPI_API_KEY", "").strip()
     cse_key = os.getenv("GOOGLE_CSE_API_KEY", "").strip()
     cse_id = os.getenv("GOOGLE_CSE_ID", "").strip()
+    if not serp_key and not (cse_key and cse_id):
+        # Optional providers — when neither is configured, return a benign
+        # Comet-mode record. This is NOT negative evidence: it means the
+        # source was not checked because the workflow is operating in
+        # Comet-assisted manual-evidence mode.
+        if offline:
+            return [
+                comet_mode_record(
+                    SOURCE_NAME,
+                    query,
+                    evidence_type=evidence_type,
+                    note="Offline + no web-search keys configured; Comet-assisted manual evidence supersedes this source.",
+                )
+            ]
+        return [comet_mode_record(SOURCE_NAME, query, evidence_type=evidence_type)]
     if serp_key:
         url = build_url("https://serpapi.com/search.json", {"engine": "google", "q": query, "api_key": serp_key, "num": 5})
     else:
         url = build_url("https://www.googleapis.com/customsearch/v1", {"q": query, "key": cse_key, "cx": cse_id, "num": 5})
     if offline:
         return [offline_record(SOURCE_NAME, query, url, evidence_type)]
-    if not serp_key and not (cse_key and cse_id):
-        return [missing_key_record(SOURCE_NAME, query, "SERPAPI_API_KEY or GOOGLE_CSE_API_KEY/GOOGLE_CSE_ID", url)]
 
     status, payload, error = get_json(url)
     if serp_key:

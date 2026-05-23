@@ -10,10 +10,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import json
 import re
+import ssl
 import sys
 import time
+import urllib.error
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +28,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.clients import address_check, courtlistener, gao, opencorporates, oversight, sam_entity, usaspending, wayback, web_search
+from src.clients import address_check, courtlistener, gao, opencorporates, oversight, public_operating_reality, sam_entity, usaspending, wayback, web_search
+from src.triage_features import add_typology_scoring, filter_dhs, official_enforcement_history_found, top_review_candidates
 
 
 PRIORITY_COLUMNS = [
@@ -75,6 +79,24 @@ OUTPUT_COLUMNS = [
     "tier_after_suggested",
     "tier_change_rationale",
     "analyst_review_required",
+    "operating_reality_score",
+    "public_footprint_score",
+    "capability_alignment_score",
+    "operating_reality_flags",
+    "operating_reality_summary",
+    "ratio_calculation_status",
+    "deduped_cumulative_subaward_amount",
+    "excluded_duplicate_self_subaward_amount",
+    "zero_dollar_same_uei_artifact",
+    "prime_current_total_value",
+    "prime_potential_total_value",
+    "raw_subaward_amount",
+    "subaward_to_prime_ratio_raw",
+    "subaward_to_prime_ratio_deduped",
+    "linkedin_manual_headcount_observed",
+    "linkedin_manual_observation_date",
+    "linkedin_manual_source_note",
+    "linkedin_search_url_generated",
 ]
 
 SOURCE_STATUS_COLUMNS = {
@@ -114,7 +136,7 @@ TIER_TWO_CORROBORATION_TYPES = {
 
 TIER_TWO_CORROBORATION_SCOPES = {"award_specific", "relationship_specific", "anomaly_relevant"}
 TIER_TWO_MATCH_BASES = {"award_id_exact", "relationship_context", "anomaly_context"}
-EXTERNAL_TIER_TWO_SOURCES = {"USASpending"}
+EXTERNAL_TIER_TWO_SOURCES = {"USASpending", "CourtListener", "GAO", "Oversight.gov", "Web search"}
 IDENTITY_CORROBORATION_SCOPES = {"identity_only", "award_history_only"}
 BENIGN_EXPLANATION_SCOPE = "benign_explanation_support"
 TIER_RELEVANCE_ORDER = {"none": 0, "low": 1, "medium": 2, "high": 3}
@@ -160,11 +182,18 @@ RELATIONSHIP_DETAIL_COLUMNS = [
     "prime_award_latest_action_date",
     "prime_award_period_of_performance_start_date",
     "prime_award_period_of_performance_current_end_date",
+    "prime_award_awarding_agency_name",
+    "prime_award_awarding_sub_agency_name",
+    "prime_award_awarding_office_name",
+    "prime_award_funding_agency_name",
+    "prime_award_funding_sub_agency_name",
+    "prime_award_funding_office_name",
     "prime_awardee_uei",
     "prime_awardee_parent_uei",
     "prime_awardee_name",
     "subaward_number",
     "subaward_amount",
+    "raw_subaward_amount",
     "subaward_action_date",
     "subawardee_uei",
     "subawardee_parent_uei",
@@ -186,13 +215,41 @@ RELATIONSHIP_DETAIL_COLUMNS = [
     "subaward_amount_exceeds_loaded_prime_value",
     "cumulative_subawards_exceed_prime_value",
     "cumulative_subawards_for_loaded_prime",
+    "deduped_cumulative_subaward_amount",
+    "excluded_duplicate_self_subaward_amount",
     "same_prime_and_sub_uei",
+    "same_uei_zero_dollar_data_quality_artifact",
+    "zero_dollar_subaward_record",
+    "zero_dollar_same_uei_artifact",
     "same_prime_and_sub_parent_uei",
     "same_prime_and_sub_normalized_address",
     "officer_overlap_prime_sub",
     "subawardee_officer_reused_across_many_subawardees",
     "relationship_review_category",
     "relationship_signal_count",
+    "dhs_component",
+    "best_award_amount",
+    "amount_unknown",
+    "near_threshold_flag",
+    "nearest_threshold",
+    "threshold_distance_pct",
+    "same_vendor_near_threshold_count",
+    "possible_split_pattern",
+    "subaward_to_prime_ratio",
+    "subaward_to_prime_ratio_raw",
+    "subaward_to_prime_ratio_deduped",
+    "ratio_calculation_status",
+    "repeated_partner_count",
+    "pass_through_review_flag",
+    "workshare_review_needed",
+    "probable_duplicate_self_reporting_artifact",
+    "excluded_from_cumulative_subaward_totals",
+    "excluded_from_ratio",
+    "exclusion_reason",
+    "subaward_amount_counted_for_cumulative",
+    "scoring_feature_names",
+    "scoring_features_json",
+    "priority_score",
 ]
 
 
@@ -201,15 +258,20 @@ def utc_now() -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run public corroboration triage for top worklist candidates.")
+    parser = argparse.ArgumentParser(description="Run public corroboration triage for worklist candidates.")
     parser.add_argument("--worklist", default="outputs/public_corroboration_worklist.csv")
     parser.add_argument("--output-dir", default="outputs")
-    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--limit", type=int, default=None, help="Maximum worklist rows to process. Defaults to all rows.")
     parser.add_argument("--min-score", type=float, default=None)
     parser.add_argument("--cache-dir", default=".cache/public_corroboration")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--sleep-seconds", type=float, default=0.5)
+    parser.add_argument("--resume", action="store_true", help="Skip candidate IDs already present in the enriched CSV and preserve prior evidence.")
     parser.add_argument("--memo-dir", default=None)
+    parser.add_argument("--top-n", type=int, default=10, help="Number of final high-priority candidates to write after scoring/enrichment.")
+    parser.add_argument("--min-award-amount", type=float, default=1_000_000, help="High-value review amount used for prioritization.")
+    parser.add_argument("--dhs-only", dest="dhs_only", action="store_true", default=True, help="Restrict worklist to DHS candidates. Default for this project.")
+    parser.add_argument("--no-dhs-only", dest="dhs_only", action="store_false", help="Include non-DHS candidates.")
     return parser.parse_args()
 
 
@@ -219,7 +281,7 @@ def read_worklist(path: Path) -> pd.DataFrame:
     return pd.read_csv(path, dtype="string", keep_default_na=False)
 
 
-def select_candidates(df: pd.DataFrame, limit: int, min_score: float | None) -> tuple[pd.DataFrame, str | None]:
+def select_candidates(df: pd.DataFrame, limit: int | None, min_score: float | None) -> tuple[pd.DataFrame, str | None]:
     score_col = next((col for col in PRIORITY_COLUMNS if col in df.columns), None)
     working = df.copy()
     if score_col:
@@ -233,7 +295,9 @@ def select_candidates(df: pd.DataFrame, limit: int, min_score: float | None) -> 
         print("WARNING: --min-score ignored because no priority score column was found.")
     if not score_col:
         print("WARNING: no priority score column found; preserving file order.")
-    return working.head(max(limit, 0)).copy(), score_col
+    if limit is not None:
+        working = working.head(max(limit, 0)).copy()
+    return working.copy(), score_col
 
 
 def stable_relationship_candidate_id(row: pd.Series) -> str:
@@ -566,6 +630,10 @@ def evidence_with_candidate(
         "tier_relevance",
         "evidence_origin",
         "matched_for_context_only",
+        "raw_same_uei_row",
+        "excluded_from_ratio",
+        "exclusion_reason",
+        "source_row_identifiers",
     ]
     for item in evidence:
         record = {field: item.get(field, "") for field in fields}
@@ -638,6 +706,57 @@ def usable_subjects(identity: dict[str, Any]) -> list[dict[str, str]]:
             seen.add(key)
             subjects.append(subject)
     return subjects
+
+
+SOURCE_FAILURE_EXCEPTIONS = (
+    http.client.RemoteDisconnected,
+    urllib.error.URLError,
+    urllib.error.HTTPError,
+    TimeoutError,
+    ConnectionResetError,
+    ssl.SSLError,
+    OSError,
+)
+
+
+def transient_source_error_record(source_name: str, query: str = "", url: str = "", reference: str = "", exc: BaseException | None = None) -> dict[str, Any]:
+    note = "transient source error, requires source validation"
+    details = f"{type(exc).__name__}: {exc}" if exc else ""
+    notes = f"{note}. {details}" if details else note
+    return {
+        "source": source_name,
+        "source_name": source_name,
+        "query": query,
+        "url": url,
+        "status": "source_error",
+        "matched": False,
+        "confidence": "none",
+        "evidence_type": "request_error",
+        "match_basis": "no_match",
+        "corroboration_scope": "none",
+        "tier_relevance": "none",
+        "evidence_origin": "external_checked_source",
+        "title": "",
+        "snippet": "",
+        "retrieved_at": utc_now(),
+        "raw_reference": reference,
+        "note": note,
+        "notes": notes,
+    }
+
+
+def safe_source_batch(source_name: str, query: str, url: str, reference: str, source_call: Any, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    try:
+        result = source_call(*args, **kwargs)
+        if result is None:
+            return []
+        if isinstance(result, dict):
+            return [result]
+        return list(result)
+    except SOURCE_FAILURE_EXCEPTIONS as exc:
+        return [transient_source_error_record(source_name, query=query, url=url, reference=reference, exc=exc)]
+    except Exception as exc:
+        return [transient_source_error_record(source_name, query=query, url=url, reference=reference, exc=exc)]
 
 
 def normalize_token(value: Any) -> str:
@@ -797,7 +916,9 @@ def local_usaspending_relationship_records(identity: dict[str, Any]) -> list[dic
     base_snippet = (
         f"Prime award: {award_id}; prime: {prime_name} ({prime_uei}); "
         f"subawardee: {sub_name} ({sub_uei}); subaward number: {subaward_number}; "
-        f"subaward amount: {details.get('subaward_amount', '')}; prime value: {details.get('prime_current_total_value_of_award') or details.get('prime_award_amount', '')}; "
+        f"raw subaward amount: {details.get('raw_subaward_amount') or details.get('subaward_amount', '')}; "
+        f"deduped cumulative subaward amount: {details.get('deduped_cumulative_subaward_amount') or details.get('cumulative_subawards_for_loaded_prime', '')}; "
+        f"prime current total value: {details.get('prime_current_total_value_of_award') or details.get('prime_award_amount', '')}; "
         f"subaward date: {details.get('subaward_action_date', '')}; NAICS: {details.get('prime_award_naics_code') or details.get('naics_code_first_non_empty', '')} "
         f"{details.get('prime_award_naics_description') or details.get('naics_description_first_non_empty', '')}"
     )
@@ -821,6 +942,15 @@ def local_usaspending_relationship_records(identity: dict[str, Any]) -> list[dic
                 "snippet": base_snippet,
                 "retrieved_at": utc_now(),
                 "raw_reference": subaward_number or award_id,
+                "raw_same_uei_row": bool(details.get("same_prime_and_sub_uei")),
+                "excluded_from_ratio": bool(details.get("excluded_from_ratio") or details.get("excluded_from_cumulative_subaward_totals")),
+                "exclusion_reason": details.get("exclusion_reason") or ("probable_duplicate_self_reporting_artifact" if details.get("probable_duplicate_self_reporting_artifact") else ""),
+                "source_row_identifiers": {
+                    "prime_award_unique_key": details.get("prime_award_unique_key", ""),
+                    "subaward_unique_key": details.get("subaward_unique_key", ""),
+                    "subaward_number": subaward_number,
+                    "subaward_sam_report_id": details.get("subaward_sam_report_id", ""),
+                },
                 "notes": "Local USAspending-derived subaward data links the candidate prime, subawardee, and prime award. This is an analyst-review lead tied to the candidate relationship.",
             }
         )
@@ -851,6 +981,15 @@ def local_usaspending_relationship_records(identity: dict[str, Any]) -> list[dic
                 "snippet": base_snippet,
                 "retrieved_at": utc_now(),
                 "raw_reference": award_id,
+                "raw_same_uei_row": bool(details.get("same_prime_and_sub_uei")),
+                "excluded_from_ratio": bool(details.get("excluded_from_ratio") or details.get("excluded_from_cumulative_subaward_totals")),
+                "exclusion_reason": details.get("exclusion_reason") or ("probable_duplicate_self_reporting_artifact" if details.get("probable_duplicate_self_reporting_artifact") else ""),
+                "source_row_identifiers": {
+                    "prime_award_unique_key": details.get("prime_award_unique_key", ""),
+                    "subaward_unique_key": details.get("subaward_unique_key", ""),
+                    "subaward_number": subaward_number,
+                    "subaward_sam_report_id": details.get("subaward_sam_report_id", ""),
+                },
                 "notes": notes,
             }
         )
@@ -871,20 +1010,80 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
         name = subject.get("subject_name", "")
         uei = subject.get("subject_uei", "")
         if name or uei:
-            source_batches.append((sam_entity.search_entity(entity_name=name, uei=uei, offline=offline or non_usaspending_offline), role, name, uei))
-            source_batches.append((usaspending.search_award_or_recipient(entity_name=name, uei=uei, offline=offline), role, name, uei))
+            usaspending_query = uei or name
+            usaspending_query_type = "uei" if uei else "name"
+            source_batches.append(
+                (
+                    safe_source_batch("SAM.gov", uei or name, "", uei, sam_entity.search_entity, entity_name=name, uei=uei, offline=offline or non_usaspending_offline),
+                    role,
+                    name,
+                    uei,
+                )
+            )
+            source_batches.append(
+                (
+                    safe_source_batch(
+                        "USASpending",
+                        usaspending_query,
+                        usaspending.display_url(usaspending_query, usaspending_query_type),
+                        uei,
+                        usaspending.search_award_or_recipient,
+                        entity_name=name,
+                        uei=uei,
+                        offline=offline,
+                    ),
+                    role,
+                    name,
+                    uei,
+                )
+            )
+            if not offline and sleep_seconds > 0:
+                time.sleep(sleep_seconds)
         if name:
-            source_batches.append((opencorporates.search_company(entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
-            source_batches.append((courtlistener.search_mentions(entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
-            source_batches.append((gao.search_bid_protests(entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
-            source_batches.append((oversight.search_reports(entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
-            source_batches.append((web_search.search(f'"{name}" official website capabilities NAICS PSC', evidence_type="web_presence", offline=offline or non_usaspending_offline), role, name, uei))
+            source_batches.append((safe_source_batch("OpenCorporates", name, "", "", opencorporates.search_company, entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
+            source_batches.append((safe_source_batch("CourtListener", name, "", "", courtlistener.search_mentions, entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
+            source_batches.append((safe_source_batch("GAO", name, "", "", gao.search_bid_protests, entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
+            source_batches.append((safe_source_batch("Oversight.gov", name, "", "", oversight.search_reports, entity_name=name, offline=offline or non_usaspending_offline), role, name, uei))
+            source_batches.append(
+                (
+                    safe_source_batch(
+                        "Web search",
+                        f'"{name}" official website capabilities NAICS PSC',
+                        "",
+                        "",
+                        web_search.search,
+                        f'"{name}" official website capabilities NAICS PSC',
+                        evidence_type="web_presence",
+                        offline=offline or non_usaspending_offline,
+                    ),
+                    role,
+                    name,
+                    uei,
+                )
+            )
 
     for award_id in award_identifiers:
-        source_batches.append((usaspending.search_award_or_recipient(award_id=award_id, offline=offline), "award", award_id, ""))
-        source_batches.append((gao.search_bid_protests(entity_name="", award_id=award_id, offline=offline or non_usaspending_offline), "award", award_id, ""))
+        source_batches.append(
+            (
+                safe_source_batch(
+                    "USASpending",
+                    award_id,
+                    usaspending.display_url(award_id, "award"),
+                    award_id,
+                    usaspending.search_award_or_recipient,
+                    award_id=award_id,
+                    offline=offline,
+                ),
+                "award",
+                award_id,
+                "",
+            )
+        )
+        if not offline and sleep_seconds > 0:
+            time.sleep(sleep_seconds)
+        source_batches.append((safe_source_batch("GAO", award_id, "", award_id, gao.search_bid_protests, entity_name="", award_id=award_id, offline=offline or non_usaspending_offline), "award", award_id, ""))
 
-    source_batches.append((address_check.geocode_address(address, offline=offline or non_usaspending_offline), "address", address, ""))
+    source_batches.append((safe_source_batch("Address check", address, "", "", address_check.geocode_address, address, offline=offline or non_usaspending_offline), "address", address, ""))
     if offline:
         source_batches.append(
             (
@@ -910,10 +1109,10 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
             )
         )
     else:
-        source_batches.append(([address_check.address_reuse_record(address, address_reuse_count)], "address", address, ""))
+        source_batches.append((safe_source_batch("Address check", address, "", "", address_check.address_reuse_record, address, address_reuse_count), "address", address, ""))
     website_evidence = [item for batch, _role, _name, _uei in source_batches for item in batch if item.get("source_name") == "Web search" and item.get("evidence_type") == "web_presence"]
     official_domain = "" if offline else web_search.possible_domain(website_evidence)
-    source_batches.append((wayback.check_domain(official_domain, offline=offline or non_usaspending_offline), "unknown", official_domain, ""))
+    source_batches.append((safe_source_batch("Internet Archive Wayback", official_domain, "", "", wayback.check_domain, official_domain, offline=offline or non_usaspending_offline), "unknown", official_domain, ""))
 
     for term in ADVERSE_MEDIA_TERMS:
         for subject in subjects or [primary_subject]:
@@ -921,7 +1120,16 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
             if name:
                 source_batches.append(
                     (
-                        web_search.search(f'"{name}" {term}', evidence_type="adverse_media", offline=offline or non_usaspending_offline),
+                        safe_source_batch(
+                            "Web search",
+                            f'"{name}" {term}',
+                            "",
+                            "",
+                            web_search.search,
+                            f'"{name}" {term}',
+                            evidence_type="adverse_media",
+                            offline=offline or non_usaspending_offline,
+                        ),
                         subject.get("subject_role", "unknown"),
                         name,
                         subject.get("subject_uei", ""),
@@ -930,11 +1138,7 @@ def collect_evidence(identity: dict[str, Any], address_reuse_count: int, offline
 
     for batch, subject_role, subject_name, subject_uei in source_batches:
         all_evidence.extend(classify_candidate_context(identity, item) for item in evidence_with_candidate(identity, batch, subject_role, subject_name, subject_uei))
-        live_usaspending_batch = any(item.get("source_name") == "USASpending" and item.get("status") != "offline_search_url_generated" for item in batch)
-        if not offline and sleep_seconds > 0 and live_usaspending_batch:
-            time.sleep(sleep_seconds)
-    if not offline:
-        all_evidence.extend(evidence_with_candidate(identity, local_usaspending_relationship_records(identity), "relationship", identity.get("relationship_label") or "", ""))
+    all_evidence.extend(evidence_with_candidate(identity, local_usaspending_relationship_records(identity), "relationship", identity.get("relationship_label") or "", ""))
     return all_evidence, official_domain
 
 
@@ -951,6 +1155,8 @@ def source_status(evidence: list[dict[str, Any]], source_name: str) -> str:
         return "offline_search_url_generated"
     if any(status.startswith("network_error") for status in statuses):
         return "network_error"
+    if any(status in {"source_error", "ssl_error", "timeout"} for status in statuses):
+        return "source_error"
     if any(item.get("evidence_type") == "ambiguous_match" for item in items):
         return "ambiguous_match"
     return statuses[0] if statuses else "checked_no_match"
@@ -1025,6 +1231,18 @@ def evidence_corroboration_analysis(evidence: list[dict[str, Any]]) -> dict[str,
         "tier_qualifying_evidence": tier_qualifying,
         "identity_evidence": identity_items,
         "benign_evidence": benign_items,
+    }
+
+
+def agency_fields_from_identity(identity: dict[str, Any]) -> dict[str, str]:
+    details = identity.get("detail_fields") or {}
+    return {
+        "agency_name": details.get("prime_award_awarding_agency_name", ""),
+        "subagency_name": details.get("prime_award_awarding_sub_agency_name", ""),
+        "awarding_office": details.get("prime_award_awarding_office_name", ""),
+        "funding_agency": details.get("prime_award_funding_agency_name", ""),
+        "funding_subagency": details.get("prime_award_funding_sub_agency_name", ""),
+        "parent_award_agency": details.get("parent_award_awarding_agency_name", ""),
     }
 
 
@@ -1106,6 +1324,11 @@ def explanation_tests(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def suggest_tier(evidence: list[dict[str, Any]]) -> tuple[str, str]:
     analysis = evidence_corroboration_analysis(evidence)
+    if official_enforcement_history_found(evidence):
+        return (
+            "Tier 1-eligible official enforcement history found, requires analyst review",
+            "Official-source enforcement, exclusion, charging, settlement, judgment, sustained protest, or comparable history was found. This is public enforcement evidence only, not this system's finding.",
+        )
     if analysis["tier_qualifying_evidence"]:
         return (
             "Tier 2 - public-source corroboration found, requires analyst review",
@@ -1159,6 +1382,85 @@ def yes_no(value: bool) -> str:
     return "Yes" if value else "No"
 
 
+def parse_float(value: Any) -> float | None:
+    text = empty_to_none(value)
+    if not text:
+        return None
+    try:
+        return float(str(text).replace("$", "").replace(",", ""))
+    except ValueError:
+        return None
+
+
+def format_money_value(value: Any) -> str:
+    number = parse_float(value)
+    return "not available" if number is None else f"${number:,.2f}"
+
+
+def first_present(*values: Any) -> str:
+    for value in values:
+        clean = empty_to_none(value)
+        if clean:
+            return clean
+    return ""
+
+
+def operating_signal_line(signal: dict[str, Any], fallback: str = "not_checked") -> str:
+    status = signal.get("status") or fallback
+    notes = signal.get("notes") or "requires validation"
+    url = signal.get("source_url") or ""
+    return f"{status} ({notes}{'; source: ' + url if url else ''})"
+
+
+def hard_contract_anomaly_present(row: dict[str, Any]) -> bool:
+    text = " ".join(
+        str(row.get(col, ""))
+        for col in [
+            "scoring_feature_names",
+            "flags_fired",
+            "why_surfaced",
+            "anomaly_categories",
+            "flag_groups_hit",
+        ]
+    ).lower()
+    if any(
+        term in text
+        for term in [
+            "subaward_ratio_over_50_percent",
+            "high_pass_through",
+            "same_prime_and_sub_normalized_address",
+            "set_aside",
+            "sole_source",
+            "no_bid",
+            "not competed",
+            "weak_competition",
+            "modification",
+            "court_hit",
+            "watchdog_hit",
+            "sam_exclusion",
+        ]
+    ):
+        return True
+    numeric_ratio = parse_float(row.get("subaward_to_prime_ratio_deduped") or row.get("pass_through_ratio") or row.get("subaward_to_prime_ratio"))
+    return bool(numeric_ratio is not None and numeric_ratio >= 0.50)
+
+
+def flatten_operating_reality(operating: dict[str, Any], hard_anomaly: bool) -> dict[str, str]:
+    raw_score = parse_float(operating.get("operating_reality_score")) or 0.0
+    effective_score = raw_score if raw_score <= 0 or hard_anomaly else 0.0
+    return {
+        "operating_reality_score": f"{max(-25, min(25, effective_score)):.0f}",
+        "public_footprint_score": str(operating.get("public_footprint_score", "")),
+        "capability_alignment_score": str(operating.get("capability_alignment_score", "")),
+        "operating_reality_flags": "; ".join(operating.get("operating_reality_flags") or []),
+        "operating_reality_summary": str(operating.get("operating_reality_summary") or ""),
+        "linkedin_manual_headcount_observed": str(operating.get("linkedin_manual_headcount_observed") or ""),
+        "linkedin_manual_observation_date": str(operating.get("linkedin_manual_observation_date") or ""),
+        "linkedin_manual_source_note": str(operating.get("linkedin_manual_source_note") or ""),
+        "linkedin_search_url_generated": str(operating.get("linkedin_search_url_generated") or ""),
+    }
+
+
 def tier2_rationale_lines(evidence: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for item in matching_public_evidence(evidence):
@@ -1175,7 +1477,17 @@ def tier2_rationale_lines(evidence: list[dict[str, Any]]) -> list[str]:
     return unique_preserve(lines)
 
 
-def write_memo(path: Path, identity: dict[str, Any], evidence: list[dict[str, Any]], confirms: list[str], not_confirms: list[str], tests: list[dict[str, Any]], tier_after: str, tier_rationale: str) -> None:
+def write_memo(
+    path: Path,
+    identity: dict[str, Any],
+    evidence: list[dict[str, Any]],
+    confirms: list[str],
+    not_confirms: list[str],
+    tests: list[dict[str, Any]],
+    tier_after: str,
+    tier_rationale: str,
+    operating_reality: dict[str, Any] | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     table_rows = [
         [
@@ -1212,6 +1524,32 @@ def write_memo(path: Path, identity: dict[str, Any], evidence: list[dict[str, An
         "None available",
     )
     award_identifiers = format_list(identity.get("award_identifiers") or [], "None available")
+    details = identity.get("detail_fields") or {}
+    prime_current_total_value = details.get("prime_current_total_value_of_award") or details.get("prime_award_amount")
+    prime_potential_total_value = details.get("prime_potential_total_value_of_award")
+    raw_subaward_amount = details.get("raw_subaward_amount") or details.get("subaward_amount")
+    deduped_cumulative_subaward_amount = details.get("deduped_cumulative_subaward_amount") or details.get("cumulative_subawards_for_loaded_prime")
+    ratio_status = details.get("ratio_calculation_status") or ("not_calculated_due_to_missing_or_zero_subaward_amount" if not raw_subaward_amount else "calculated")
+    operating_reality = operating_reality or public_operating_reality.evaluate({**details, **identity}, evidence)
+    zero_same_uei_note = (
+        "\nThe raw subaward record reports the same UEI for prime and subawardee, but the subaward amount is zero. "
+        "This should not be treated as evidence of subcontracting, pass-through structure, or a high subaward ratio."
+        if details.get("same_uei_zero_dollar_data_quality_artifact") or details.get("zero_dollar_same_uei_artifact")
+        else ""
+    )
+    duplicate_self_note = (
+        "\nThe same-UEI subaward row duplicates another reported subaward by number, amount, and date. "
+        "It is preserved as a data-quality signal but excluded from cumulative ratio calculations unless separately validated."
+        if details.get("probable_duplicate_self_reporting_artifact")
+        else ""
+    )
+    dhs_component = (
+        details.get("prime_award_awarding_sub_agency_name")
+        or details.get("prime_award_awarding_agency_name")
+        or "not resolved from loaded fields"
+    )
+    competition_type = details.get("extent_competed_first_non_empty") or details.get("extent_competed") or "not available"
+    set_aside_type = details.get("type_of_set_aside_first_non_empty") or details.get("type_of_set_aside") or "not available"
     tier2_lines = tier2_rationale_lines(evidence)
     tier2_rationale_text = "\n".join(tier2_lines) if tier2_lines else "- Source: N/A\n- Why it qualifies: No Tier 2-eligible external source rationale was recorded."
     text = f"""# Public Corroboration Memo: {candidate_label}
@@ -1226,10 +1564,37 @@ def write_memo(path: Path, identity: dict[str, Any], evidence: list[dict[str, An
 - Prime entity: {identity.get("prime_entity_name") or "N/A"}
 - Subawardee entity: {identity.get("subawardee_entity_name") or "N/A"}
 - UEI used: {uei_used}
+- DHS component: {dhs_component}
 - Award identifiers: {award_identifiers}
+- Prime current total value: {format_money_value(prime_current_total_value)}
+- Prime potential total value: {format_money_value(prime_potential_total_value)}
+- Raw subaward amount: {format_money_value(raw_subaward_amount)}
+- Deduped cumulative subaward amount: {format_money_value(deduped_cumulative_subaward_amount)}
+- Subaward-to-prime ratio raw: {details.get("subaward_to_prime_ratio_raw") or details.get("subaward_to_prime_ratio") or "not available"}
+- Subaward-to-prime ratio deduped: {details.get("subaward_to_prime_ratio_deduped") or details.get("pass_through_ratio") or "not available"}
+- Ratio calculation status: {ratio_status}
+- Award date: {details.get("prime_first_action_date") or details.get("subaward_action_date") or "not available"}
+- Competition type: {competition_type}
+- Set-aside type: {set_aside_type}
 
-## Contract-data anomaly
+## Why this surfaced
 The worklist identifies this as a candidate for public corroboration based on contract-data anomaly signals: {anomaly_text}. This description is cautious and requires source validation.
+{zero_same_uei_note}
+{duplicate_self_note}
+
+## DHS review-signal typology mapping
+- no-bid / sole-source: {"sole_source" in anomaly_text.lower() or "not_competed" in anomaly_text.lower()}
+- high-value new vendor: {"award_value_over" in anomaly_text.lower() or "new_entity" in anomaly_text.lower()}
+- contract splitting / threshold clustering: {"threshold" in anomaly_text.lower() or "split" in anomaly_text.lower()}
+- pass-through / subcontracting: {"pass_through" in anomaly_text.lower() or "subcontract" in anomaly_text.lower()}
+- pricing / false claims review: {"pricing" in anomaly_text.lower() or "modification" in anomaly_text.lower()}
+- political / conflict-of-interest public signal: {"conflict" in anomaly_text.lower() or "lobby" in anomaly_text.lower()}
+- transparency / data quality: {"data_quality" in anomaly_text.lower() or "missing" in anomaly_text.lower()}
+
+## Public-source corroboration
+- Official sources: separated in the source table below; Tier 1 eligibility requires DOJ, DHS OIG, GAO, court, SAM exclusion, settlement, judgment, charging, or equivalent official evidence.
+- Watchdog / media sources: treated as leads only unless they specifically match the same vendor, award, relationship, or procurement pattern.
+- Company / SAM / USASpending sources: used for identity, award, relationship, and benign-explanation checks.
 
 ## Public records checked
 {markdown_table(table_rows)}
@@ -1261,6 +1626,16 @@ The worklist identifies this as a candidate for public corroboration based on co
 - Possible benign explanation: Data-entry timing, reporting lag, award modification history, entity normalization, normal subcontracting, JV/affiliate context, or source-data limitations may explain the contract-data signal.
 - Why tier changed or did not change: {tier_rationale} The candidate requires analyst review.
 
+## Public operating reality check
+- Public footprint: {operating_reality.get("public_footprint_score", "not checked")} / 100; flags: {", ".join(operating_reality.get("operating_reality_flags") or [])}
+- Capability alignment: {operating_reality.get("capability_alignment_score", "not checked")} / 100
+- Headcount signal: {operating_signal_line(operating_reality.get("headcount_signal", {}))}
+- Office/address signal: {operating_signal_line(operating_reality.get("office_signal", {}))}
+- Careers/job-listing signal: {operating_signal_line(operating_reality.get("careers_signal", {}))}
+- Past performance match: {operating_signal_line(operating_reality.get("past_performance_signal", {}))}
+- Interpretation: {operating_reality.get("operating_reality_summary", "Public operating-reality signals require validation.")}
+- Caution: These are soft public-footprint indicators. They do not establish fraud or misconduct and should be used only to prioritize analyst review.
+
 ## Limitations
 Public records do not prove wrongdoing. This memo is for anomaly triage only, relies on public-source leads and configured API availability, and may reflect data-quality issues or benign explanations.
 
@@ -1269,6 +1644,9 @@ Public records do not prove wrongdoing. This memo is for anomaly triage only, re
 - Confirm entity identity using UEI, legal name, address, and parent or subsidiary context.
 - Validate search-result leads against original source pages before relying on them.
 - Document any benign explanation that resolves the contract-data anomaly.
+
+## Safe conclusion
+This public-source review identifies review signals only. It does not establish fraud, misconduct, or legal violation.
 """
     path.write_text(text, encoding="utf-8")
 
@@ -1345,6 +1723,235 @@ def write_summary(path: Path, selected: pd.DataFrame, all_evidence: list[dict[st
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def load_existing_enriched(path: Path) -> list[dict[str, Any]]:
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    try:
+        return pd.read_csv(path, dtype="string", keep_default_na=False).fillna("").to_dict("records")
+    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError):
+        return []
+
+
+def load_existing_evidence(path: Path) -> list[dict[str, Any]]:
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    records: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            records.append(item)
+    return records
+
+
+def dedupe_enriched_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_candidate: dict[str, dict[str, Any]] = {}
+    anonymous: list[dict[str, Any]] = []
+    for row in rows:
+        candidate_id = str(row.get("candidate_id") or "").strip()
+        if not candidate_id:
+            anonymous.append(row)
+            continue
+        by_candidate[candidate_id] = row
+    return anonymous + list(by_candidate.values())
+
+
+def evidence_dedupe_key(item: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(item.get(field) or "")
+        for field in [
+            "candidate_id",
+            "source_name",
+            "subject_role",
+            "subject_name",
+            "query",
+            "url",
+            "raw_reference",
+            "evidence_type",
+            "match_basis",
+            "status",
+            "notes",
+        ]
+    )
+
+
+def dedupe_evidence(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, ...]] = set()
+    deduped: list[dict[str, Any]] = []
+    for item in records:
+        key = evidence_dedupe_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return deduped
+
+
+def tier_counts_from_enriched(rows: list[dict[str, Any]]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for row in rows:
+        tier = str(row.get("tier_after_suggested") or "")
+        if tier.startswith("Tier 2"):
+            counts["tier2"] += 1
+        elif tier:
+            counts["tier3"] += 1
+    return counts
+
+
+def missing_keys_from_evidence(records: list[dict[str, Any]]) -> list[str]:
+    return [
+        str(item.get("raw_reference", ""))
+        for item in records
+        if item.get("status") == "not_checked_missing_api_key" and item.get("raw_reference")
+    ]
+
+
+def enriched_dataframe(enriched_rows: list[dict[str, Any]], input_columns: list[str]) -> pd.DataFrame:
+    enriched_df = pd.DataFrame(dedupe_enriched_rows(enriched_rows))
+    if not enriched_df.empty:
+        internal_detail_cols = set(RELATIONSHIP_DETAIL_COLUMNS) | {f"detail_{col}" for col in RELATIONSHIP_DETAIL_COLUMNS}
+        ordered_cols = list(input_columns) + [col for col in OUTPUT_COLUMNS if col not in input_columns]
+        extra_cols = [col for col in enriched_df.columns if col not in ordered_cols and col not in internal_detail_cols]
+        for col in ordered_cols + extra_cols:
+            if col not in enriched_df.columns:
+                enriched_df[col] = ""
+        enriched_df = enriched_df[ordered_cols + extra_cols]
+    return enriched_df
+
+
+def write_run_outputs(
+    output_dir: Path,
+    selected: pd.DataFrame,
+    input_columns: list[str],
+    enriched_rows: list[dict[str, Any]],
+    all_evidence: list[dict[str, Any]],
+) -> tuple[Path, Path]:
+    enriched_path = output_dir / "public_corroboration_enriched.csv"
+    evidence_path = output_dir / "public_corroboration_evidence.jsonl"
+    enriched_dataframe(enriched_rows, input_columns).to_csv(enriched_path, index=False, quoting=csv.QUOTE_MINIMAL)
+    with evidence_path.open("w", encoding="utf-8") as handle:
+        for item in dedupe_evidence(all_evidence):
+            handle.write(json.dumps(item, sort_keys=True) + "\n")
+    write_summary(
+        output_dir / "public_corroboration_summary.md",
+        selected,
+        dedupe_evidence(all_evidence),
+        tier_counts_from_enriched(dedupe_enriched_rows(enriched_rows)),
+        missing_keys_from_evidence(all_evidence),
+    )
+    return enriched_path, evidence_path
+
+
+def write_public_top_outputs(output_dir: Path, enriched_rows: list[dict[str, Any]], top_n: int) -> None:
+    enriched_df = pd.DataFrame(dedupe_enriched_rows(enriched_rows))
+    if enriched_df.empty:
+        top = enriched_df
+    else:
+        enriched_df = add_typology_scoring(enriched_df)
+        top = top_review_candidates(enriched_df, top_n=top_n)
+    top.to_csv(output_dir / "top_10_high_priority_candidates.csv", index=False, quoting=csv.QUOTE_MINIMAL)
+
+    memo_lines = [
+        "# Top 10 High-Priority Public Corroboration Memos",
+        "",
+        "These are public-source anomaly triage candidates for analyst review only.",
+        "",
+    ]
+    summary_lines = [
+        "# Top 10 High-Priority Summary",
+        "",
+        "Tier 2 candidates appear first when present, followed by the highest-priority Tier 3 candidates.",
+        "",
+    ]
+    if top.empty:
+        memo_lines.append("- No candidates available.")
+        summary_lines.append("- No candidates available.")
+    for idx, (_, row) in enumerate(top.iterrows(), start=1):
+        flags = [part.strip() for part in str(row.get("scoring_feature_names", "") or row.get("flags_fired", "")).split(";") if part.strip()]
+        amount = pd.to_numeric(row.get("amount_at_issue", row.get("best_award_amount", "")), errors="coerce")
+        amount_text = "amount unknown" if pd.isna(amount) else f"${float(amount):,.2f}"
+        amount_source = row.get("amount_at_issue_source", "") or "scoped amount"
+        summary_lines.extend(
+            [
+                f"## {idx}. {row.get('candidate_id', '')}",
+                "",
+                f"- Entity names: {row.get('entity_name', '')}",
+                f"- DHS component: {row.get('dhs_component', '') or row.get('subagency_name', '') or 'not resolved from loaded fields'}",
+                f"- Amount at issue used for ranking: {amount_text} ({amount_source})",
+                f"- Subaward relationship amount: {format_money_value(first_present(row.get('raw_subaward_amount'), row.get('subaward_amount')))}",
+                f"- Matched prime award total: {format_money_value(first_present(row.get('prime_award_total_for_matched_key'), row.get('best_available_prime_value'), row.get('prime_current_total_value')))}",
+                f"- Top 3 flags: {'; '.join(flags[:3]) if flags else 'not available'}",
+                f"- Evidence status: {row.get('tier_after_suggested', '') or row.get('current_tier', '')}",
+                f"- Why it deserves analyst review: {row.get('why_flagged_plain_english', '')}",
+                f"- Innocent explanation: {row.get('possible_innocent_explanations', '') or row.get('innocent_explanations_to_test', '')}",
+                f"- Next public-source checks: {row.get('unresolved_questions', '') or row.get('recommended_public_checks', '')}",
+                "",
+            ]
+        )
+        memo_lines.extend(
+            [
+                f"## Candidate {idx}: {row.get('candidate_id', '')}",
+                "",
+                "## Candidate identity",
+                f"- Prime: {row.get('prime_awardee_name', '') or row.get('entity_name', '')}",
+                f"- Subawardee / relationship if applicable: {row.get('subawardee_name', '') or row.get('entity_name', '')}",
+                f"- UEI / CAGE if available: {row.get('entity_uei', '') or row.get('prime_uei', '') or row.get('subawardee_uei', '')}",
+                f"- DHS component: {row.get('dhs_component', '') or row.get('subagency_name', '') or 'not resolved from loaded fields'}",
+                f"- Award ID / PIID: {row.get('candidate_award_identifiers_used', '')}",
+                f"- Amount at issue used for ranking: {amount_text} ({amount_source})",
+                f"- Amount reconciliation status: {row.get('amount_reconciliation_status', '') or 'unresolved'}",
+                f"- Amount provenance warning: {row.get('amount_reconciliation_warning', '') or 'none'}",
+                f"- Prime current total value: {format_money_value(row.get('prime_current_total_value'))}",
+                f"- Prime potential total value: {format_money_value(row.get('prime_potential_total_value'))}",
+                f"- Raw subaward amount: {format_money_value(first_present(row.get('raw_subaward_amount'), row.get('subaward_amount')))}",
+                f"- Deduped cumulative subaward amount: {format_money_value(row.get('deduped_cumulative_subaward_amount'))}",
+                f"- Ratio calculation status: {first_present(row.get('ratio_calculation_status')) or 'not available'}",
+                f"- Award date: {first_present(row.get('award_date'), row.get('prime_first_action_date'), row.get('subaward_action_date'))}",
+                f"- Competition type: {first_present(row.get('extent_competed'), row.get('extent_competed_first_non_empty'))}",
+                f"- Set-aside type: {first_present(row.get('type_of_set_aside'), row.get('type_of_set_aside_first_non_empty'))}",
+                "",
+                "## Why this surfaced",
+                f"- {row.get('why_flagged_plain_english', '')}",
+                f"- Scoring features: {'; '.join(flags) if flags else 'not available'}",
+                "",
+                "## Public-source corroboration",
+                f"- Official sources: {row.get('public_records_confirm', '')}",
+                f"- Watchdog / media sources: {row.get('oversight_status', '')}; {row.get('website_status', '')}",
+                f"- Company / SAM / USASpending sources: {row.get('sam_status', '')}; {row.get('usaspending_status', '')}",
+                "",
+                "## Public operating reality check",
+                f"- Public footprint: {row.get('public_footprint_score', '')}",
+                f"- Capability alignment: {row.get('capability_alignment_score', '')}",
+                f"- Interpretation: {row.get('operating_reality_summary', '')}",
+                "- Caution: These are soft public-footprint indicators. They do not establish fraud or misconduct and should be used only to prioritize analyst review.",
+                "",
+                "## Innocent explanations to test",
+                f"- {row.get('possible_innocent_explanations', '') or row.get('innocent_explanations_to_test', '')}",
+                "",
+                "## Analyst review questions",
+                "- Who performed the core work?",
+                "- Was there adequate competition?",
+                "- Was the award split to avoid review thresholds?",
+                "- Were invoices tied to actual deliverables?",
+                "- Did the prime meet workshare / limitation-on-subcontracting requirements?",
+                "- Are there COI, lobbying, or revolving-door concerns tied to this specific award?",
+                "- Do contract file documents justify sole-source or urgency?",
+                "",
+                "## Safe conclusion",
+                "This public-source review identifies review signals only. It does not establish fraud, misconduct, or legal violation.",
+                "",
+            ]
+        )
+    safe = "This public-source review identifies review signals only. It does not establish fraud, misconduct, or legal violation."
+    summary_lines.extend(["## Safe Conclusion", "", safe, ""])
+    (output_dir / "top_10_high_priority_memos.md").write_text("\n".join(memo_lines), encoding="utf-8")
+    (output_dir / "top_10_high_priority_summary.md").write_text("\n".join(summary_lines), encoding="utf-8")
+
+
 def main() -> int:
     args = parse_args()
     worklist_path = Path(args.worklist)
@@ -1354,32 +1961,55 @@ def main() -> int:
     cache_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     memo_dir.mkdir(parents=True, exist_ok=True)
+    enriched_path = output_dir / "public_corroboration_enriched.csv"
+    evidence_path = output_dir / "public_corroboration_evidence.jsonl"
 
     df = read_worklist(worklist_path)
+    df = add_typology_scoring(df, min_award_amount=args.min_award_amount)
+    df, removed_non_dhs = filter_dhs(df, dhs_only=args.dhs_only)
     selected, score_col = select_candidates(df, args.limit, args.min_score)
     selected = enrich_with_relationship_details(selected, output_dir)
+    existing_enriched_rows = load_existing_enriched(enriched_path) if args.resume else []
+    existing_evidence = load_existing_evidence(evidence_path) if args.resume else []
+    processed_candidate_ids = {
+        str(row.get("candidate_id") or "").strip()
+        for row in existing_enriched_rows
+        if str(row.get("candidate_id") or "").strip()
+    }
 
     print(f"Loaded worklist rows: {len(df):,}")
+    if args.dhs_only:
+        print(f"DHS-only filter removed: {removed_non_dhs:,}")
     print(f"Columns: {', '.join(df.columns)}")
     print(f"Priority column: {score_col or 'none'}")
     print(f"Selected candidate count: {len(selected):,}")
+    if args.resume:
+        print(f"Resume enabled: loaded {len(processed_candidate_ids):,} already enriched candidate IDs.")
 
     identities = [extract_identity(row) for _, row in selected.iterrows()]
     for identity in identities:
         label = identity.get("entity_name") or "(unnamed)"
-        print(f"Selected: {identity['candidate_id']} | {label}")
+        status = "already enriched; skipping" if identity["candidate_id"] in processed_candidate_ids else "pending"
+        print(f"Selected: {identity['candidate_id']} | {label} | {status}")
 
     address_counts = Counter(normalize_address(extract_identity(row).get("address")) for _, row in df.iterrows())
 
-    enriched_rows: list[dict[str, Any]] = []
-    all_evidence: list[dict[str, Any]] = []
-    tier_counts: Counter[str] = Counter()
-    missing_keys: list[str] = []
+    enriched_rows: list[dict[str, Any]] = dedupe_enriched_rows(existing_enriched_rows)
+    all_evidence: list[dict[str, Any]] = dedupe_evidence(existing_evidence)
 
-    for (_, row), identity in zip(selected.iterrows(), identities):
+    selected_pairs = [
+        (row, identity)
+        for (_, row), identity in zip(selected.iterrows(), identities)
+        if not (args.resume and identity["candidate_id"] in processed_candidate_ids)
+    ]
+    if args.resume and processed_candidate_ids:
+        print(f"Resume skip count: {len(selected) - len(selected_pairs):,}")
+
+    for processed_index, (row, identity) in enumerate(selected_pairs, start=1):
         reuse_count = address_counts.get(normalize_address(identity.get("address")), 0)
         evidence, _official_domain = collect_evidence(identity, reuse_count, args.offline, args.sleep_seconds)
         all_evidence.extend(evidence)
+        all_evidence = dedupe_evidence(all_evidence)
         cache_path = cache_dir / f"{safe_filename(identity['candidate_id'])}.json"
         cache_path.write_text(json.dumps(evidence, indent=2, sort_keys=True), encoding="utf-8")
 
@@ -1387,21 +2017,18 @@ def main() -> int:
         tests = explanation_tests(evidence)
         tier_after, tier_rationale = suggest_tier(evidence)
         corroboration = evidence_corroboration_analysis(evidence)
-        if tier_after.startswith("Tier 2"):
-            tier_counts["tier2"] += 1
-        else:
-            tier_counts["tier3"] += 1
-        missing_keys.extend(
-            str(item.get("raw_reference", ""))
-            for item in evidence
-            if item.get("status") == "not_checked_missing_api_key" and item.get("raw_reference")
-        )
+        operating_reality = public_operating_reality.evaluate({**row.to_dict(), **identity, **(identity.get("detail_fields") or {})}, evidence)
+        hard_anomaly = hard_contract_anomaly_present({**row.to_dict(), **(identity.get("detail_fields") or {})})
+        operating_flat = flatten_operating_reality(operating_reality, hard_anomaly)
         statuses = {col: source_status(evidence, source) for source, col in SOURCE_STATUS_COLUMNS.items()}
         sources_with_matches = sorted({item.get("source_name", "") for item in evidence if item.get("matched")})
         unresolved = unresolved_questions(identity, evidence)
 
         enriched = row.to_dict()
         enriched.update(statuses)
+        enriched.update(agency_fields_from_identity(identity))
+        enriched.update(operating_flat)
+        details = identity.get("detail_fields") or {}
         enriched.update(
             {
                 "corroboration_checked": "yes",
@@ -1432,30 +2059,30 @@ def main() -> int:
                 "tier_after_suggested": tier_after,
                 "tier_change_rationale": tier_rationale,
                 "analyst_review_required": "yes",
+                "prime_current_total_value": details.get("prime_current_total_value_of_award") or details.get("prime_award_amount") or "",
+                "prime_potential_total_value": details.get("prime_potential_total_value_of_award") or "",
+                "raw_subaward_amount": details.get("raw_subaward_amount") or details.get("subaward_amount") or row.get("subaward_amount", ""),
+                "deduped_cumulative_subaward_amount": details.get("deduped_cumulative_subaward_amount") or details.get("cumulative_subawards_for_loaded_prime") or "",
+                "subaward_to_prime_ratio_raw": details.get("subaward_to_prime_ratio_raw") or details.get("subaward_to_prime_ratio") or "",
+                "subaward_to_prime_ratio_deduped": details.get("subaward_to_prime_ratio_deduped") or details.get("pass_through_ratio") or "",
+                "ratio_calculation_status": details.get("ratio_calculation_status") or "",
+                "excluded_duplicate_self_subaward_amount": details.get("excluded_duplicate_self_subaward_amount") or "",
+                "zero_dollar_same_uei_artifact": yes_no(bool(details.get("zero_dollar_same_uei_artifact") or details.get("same_uei_zero_dollar_data_quality_artifact"))).lower(),
             }
         )
         for col in OUTPUT_COLUMNS:
             enriched.setdefault(col, "")
         enriched_rows.append(enriched)
+        enriched_rows = dedupe_enriched_rows(enriched_rows)
 
         memo_path = memo_dir / f"{safe_filename(identity['candidate_id'])}.md"
-        write_memo(memo_path, identity, evidence, confirms, not_confirms, tests, tier_after, tier_rationale)
+        write_memo(memo_path, identity, evidence, confirms, not_confirms, tests, tier_after, tier_rationale, operating_reality)
+        write_run_outputs(output_dir, selected, list(df.columns), enriched_rows, all_evidence)
+        print(f"Processed {processed_index:,}/{len(selected_pairs):,}: {identity['candidate_id']}")
 
-    enriched_df = pd.DataFrame(enriched_rows)
-    if not enriched_df.empty:
-        internal_detail_cols = set(RELATIONSHIP_DETAIL_COLUMNS) | {f"detail_{col}" for col in RELATIONSHIP_DETAIL_COLUMNS}
-        ordered_cols = list(df.columns) + [col for col in OUTPUT_COLUMNS if col not in df.columns]
-        extra_cols = [col for col in enriched_df.columns if col not in ordered_cols and col not in internal_detail_cols]
-        enriched_df = enriched_df[ordered_cols + extra_cols]
-    enriched_path = output_dir / "public_corroboration_enriched.csv"
-    enriched_df.to_csv(enriched_path, index=False, quoting=csv.QUOTE_MINIMAL)
-
-    evidence_path = output_dir / "public_corroboration_evidence.jsonl"
-    with evidence_path.open("w", encoding="utf-8") as handle:
-        for item in all_evidence:
-            handle.write(json.dumps(item, sort_keys=True) + "\n")
-
-    write_summary(output_dir / "public_corroboration_summary.md", selected, all_evidence, tier_counts, missing_keys)
+    enriched_path, evidence_path = write_run_outputs(output_dir, selected, list(df.columns), enriched_rows, all_evidence)
+    write_public_top_outputs(output_dir, enriched_rows, args.top_n)
+    tier_counts = tier_counts_from_enriched(dedupe_enriched_rows(enriched_rows))
 
     if not args.offline:
         usaspending_evidence = [item for item in all_evidence if item.get("source_name") == "USASpending"]
@@ -1480,6 +2107,9 @@ def main() -> int:
     print(f"Wrote enriched CSV: {enriched_path}")
     print(f"Wrote evidence JSONL: {evidence_path}")
     print(f"Wrote summary: {output_dir / 'public_corroboration_summary.md'}")
+    print(f"Wrote top candidates: {output_dir / 'top_10_high_priority_candidates.csv'}")
+    print(f"Wrote top memos: {output_dir / 'top_10_high_priority_memos.md'}")
+    print(f"Wrote top summary: {output_dir / 'top_10_high_priority_summary.md'}")
     print(f"Wrote memos: {memo_dir}")
     return 0
 

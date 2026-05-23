@@ -220,13 +220,22 @@ def _next_step_cat(row: pd.Series) -> str:
 
 def build_display(df: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame(index=df.index)
-    out["candidate_id"] = _get(df, "candidate_id")
+    # Support both "candidate_id" (legacy) and "entity_name" (new engine) as the row key.
+    out["candidate_id"] = _get(df, "candidate_id", "entity_name")
     out["entity_name"] = _get(df, "entity_name").map(_s)
-    out["uei"] = _get(df, "entity_uei").map(_s)
+    # "uei" (new engine) or "entity_uei" (legacy)
+    out["uei"] = _get(df, "uei", "entity_uei").map(_s)
     out["pipeline_score"] = pd.to_numeric(
         _get(df, "anomaly_score"), errors="coerce"
     )
+    # "composite_grade" (new engine) or "evidence_grade_current" (legacy)
+    out["composite_grade"] = pd.to_numeric(
+        _get(df, "composite_grade", "evidence_grade_current"), errors="coerce"
+    )
     out["evidence_grade"] = _get(df, "evidence_grade_current").map(_grade_label)
+    # New engine columns: recommended_label and recommended_next_step
+    out["recommended_label"] = _get(df, "recommended_label").map(_s)
+    out["recommended_next_step"] = _get(df, "recommended_next_step").map(_s)
     out["tier_suggested"] = _get(
         df, "tier_after_suggested", "current_tier"
     ).map(_tier_chip)
