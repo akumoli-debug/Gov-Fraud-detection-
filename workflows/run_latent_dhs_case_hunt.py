@@ -73,7 +73,7 @@ NEGATIVE_SEARCH_FIELDS = [
     "courtlistener_no_hit",
     "sam_exclusion_no_hit",
     "basis",
-    "not_safety_finding",
+    "negative_search_limitation",
 ]
 
 
@@ -148,7 +148,7 @@ def negative_search_row(candidate: dict[str, Any], evidence_records: list[dict[s
         "courtlistener_no_hit": hit("courtlistener") if "courtlistener" in text else "yes_not_found_in_loaded_adverse_outputs",
         "sam_exclusion_no_hit": hit("exclusion") if "exclusion" in text or "sam" in text else "yes_not_found_in_loaded_adverse_outputs",
         "basis": "no public adverse case found in loaded adverse-source outputs for the candidate entity, PIID, or UEI. Any Comet no-hit rows are public-search no-hit evidence only.",
-        "not_safety_finding": "Negative searches document no public adverse case found; they do not resolve the underlying procurement questions.",
+        "negative_search_limitation": "Negative searches document no public adverse case found; they do not resolve the underlying procurement questions.",
     }
 
 

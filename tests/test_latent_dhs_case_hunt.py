@@ -180,7 +180,7 @@ class LatentDhsCaseHuntTests(unittest.TestCase):
     def test_no_public_adverse_case_is_negative_search_not_safety(self) -> None:
         row = negative_search_row(candidate(), [{"negative_searches_completed": [{"query": "x justice", "result": "no_relevant_hits"}]}])
         self.assertIn("no public adverse case found", row["basis"])
-        self.assertIn("do not resolve the underlying procurement questions", row["not_safety_finding"])
+        self.assertIn("do not resolve the underlying procurement questions", row["negative_search_limitation"])
 
     def test_case_packet_does_not_use_forbidden_finding_language(self) -> None:
         packet = render_latent_case_packet(
