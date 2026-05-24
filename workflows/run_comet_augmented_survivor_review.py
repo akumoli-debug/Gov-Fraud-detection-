@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,14 @@ VALIDATED = OUTPUT_DIR / "comet_evidence_validated.jsonl"
 INGESTED = OUTPUT_DIR / "comet_ingested_evidence.jsonl"
 TASK_PACK = OUTPUT_DIR / "comet_task_pack_for_user.md"
 SUMMARY = OUTPUT_DIR / "comet_augmented_final_summary.md"
+SCOPED_FILLED = OUTPUT_DIR / "comet_evidence_survivor_5_only.jsonl"
+SURVIVOR_IDS = {
+    "ardent-70Z02325C932",
+    "ardent-70SBUR23C000",
+    "ardent-70RCSA22C000",
+    "ardent-70SBUR22C000",
+    "ardent-70Z02325CSAL",
+}
 
 
 def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
@@ -52,6 +61,28 @@ def load_survivor_scores(path: Path) -> List[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def write_scoped_survivor_input(path: Path, output: Path) -> Path:
+    """Write a survivor-only evidence file when the filled input has extras."""
+    records: list[dict[str, object]] = []
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                records.append({"__raw_invalid_json__": text})
+                continue
+            if str(payload.get("candidate_id", "")) in SURVIVOR_IDS:
+                records.append(payload)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", encoding="utf-8") as fh:
+        for record in records:
+            fh.write(json.dumps(record) + "\n")
+    return output
+
+
 def main(argv: List[str] | None = None) -> int:
     args = parse_args(argv)
     filled = args.input
@@ -76,11 +107,15 @@ def main(argv: List[str] | None = None) -> int:
         ])
         return 0
 
+    scoped_filled = write_scoped_survivor_input(filled, SCOPED_FILLED)
+    if scoped_filled != filled:
+        print(f"Scoped survivor evidence written: {_rel(scoped_filled)}")
+
     validate_cmd = [
         sys.executable,
         str(PROJECT_ROOT / "workflows" / "validate_comet_evidence.py"),
         "--input",
-        str(filled),
+        str(scoped_filled),
         "--output",
         str(VALIDATED),
     ]
@@ -92,6 +127,7 @@ def main(argv: List[str] | None = None) -> int:
             "Status: validation did not pass.",
             "",
             f"- Filled evidence: `{_rel(filled)}`",
+            f"- Scoped survivor evidence: `{_rel(scoped_filled)}`",
             "- Ingested: no",
             "- Survivor rerun: no",
             "",
@@ -147,6 +183,7 @@ def main(argv: List[str] | None = None) -> int:
         "Status: complete.",
         "",
         f"- Filled evidence: `{_rel(filled)}`",
+        f"- Scoped survivor evidence: `{_rel(scoped_filled)}`",
         f"- Validated evidence: `{_rel(VALIDATED)}`",
         f"- Ingested evidence: `{_rel(INGESTED)}`",
         "- Ingested: yes",

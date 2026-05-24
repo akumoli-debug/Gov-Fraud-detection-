@@ -77,14 +77,14 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
              "USASpending linkage to PIID 70Z02325C93260002 is present and amount provenance is clean."),
         ],
         "concern_observations": [
-            ("no_documented_federal_past_performance", True,
-             "Ardent A1 lit: no prior prime contract history in loaded data; SAM.gov live record not returned in this run."),
-            ("no_public_ja_located", True,
-             "SerpAPI live check returned no public J&A / Justification and Approval reference for the PIID."),
+            ("no_documented_federal_past_performance", False,
+             "Superseded by manual public-source review: Alpha Marine Services has source-backed federal maritime past-performance context."),
+            ("no_public_ja_located", False,
+             "Superseded by manual public-source review: SAM.gov award notice lists a controlled-access redacted J&A attachment."),
             ("sole_source_with_one_offer", True,
              "extent_competed=NOT COMPETED and number_of_offers_received=1 are public-record fields from USASpending."),
-            ("first_time_prime_at_large_dollar", True,
-             "First documented prime award is a $27.28M definitive contract; pattern flag, not a contradiction."),
+            ("first_time_prime_at_large_dollar", False,
+             "Superseded by manual public-source review: source-backed maritime award history means this is not a loaded-data first-prime concern."),
         ],
         "negative_searches_completed": [
             "Oversight.gov search URL generated; no relevant hit in run record.",
@@ -93,23 +93,19 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
             "SerpAPI CMRA / mailbox-chain probe completed; no chain term detected.",
         ],
         "live_source_failures": [
-            "SAM.gov entity record for UEI LMCHUDJAQ3L5 returned no record (gap, not throttle).",
-            "Google CSE not configured.",
+            "Controlled-access J&A contents remain an agency-file/access-control item, not public concern evidence.",
         ],
         "source_coverage_grade": "B",
         "domain_explanation": (
-            "USCG navigational/port-services sole-source to a Louisiana marine-services vendor is "
-            "a known pattern for vessel and port-support requirements. The company has a public "
-            "website confirming the awarded scope. The lack of a publicly posted J&A is not unusual "
-            "for sole-source USCG awards. Concern remains because the vendor has no documented "
-            "prior federal prime history at this dollar level."
+            "Public SAM and Coast Guard records now support the benign explanation: this was a "
+            "not-competitively-awarded ship management and training support contract for CGC STORIS, "
+            "with a SAM award notice, a controlled-access redacted J&A attachment, and public Coast "
+            "Guard context tying STORIS/AIVIQ to Edison Chouest-affiliated maritime operations."
         ),
         "unresolved_questions": [
-            "Active SAM registration status and CAGE/UEI registration date.",
-            "Whether vendor has prior subcontract performance on USCG-relevant work.",
-            "Whether the J&A on file documents urgency or other FAR 6.302 authority.",
+            "Controlled-access redacted J&A contents are not publicly readable without authorized SAM access.",
         ],
-        "recommended_next_step": "public_gap_followup_needed",
+        "recommended_next_step": "downgrade_public_records_support_benign_explanation",
     },
     "ardent-70SBUR23C000": {
         "prime_name": "CHEROKEE STRATEGIC SOLUTIONS, L.L.C.",
@@ -122,10 +118,10 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
              "Case-packet evidence includes a second USASpending record (PIID 70SBUR23C00000012) for a different vendor under the same SBUR pipe, consistent with the USCIS 8(a) Strategic Sourcing program."),
         ],
         "concern_observations": [
-            ("vague_consulting_scope_at_large_dollar", True,
-             "NAICS 541990 (general consulting) / PSC R499 at $30M without a public capability statement leaves the awarded scope under-tested."),
-            ("no_documented_federal_past_performance", True,
-             "Ardent A1 lit: no prior prime contract history in loaded data."),
+            ("vague_consulting_scope_at_large_dollar", False,
+             "Superseded by manual public-source review: FOIA/PA processing support fits NAICS 541990 / PSC R499 and the USCIS National Records Center place of performance."),
+            ("no_documented_federal_past_performance", False,
+             "Superseded by manual public-source review: GSA/OASIS+ and Cherokee Federal context support federal contractor capability."),
             ("sole_source_with_one_offer", True,
              "extent_competed=NOT AVAILABLE FOR COMPETITION and number_of_offers_received=1."),
         ],
@@ -134,25 +130,20 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
             "Oversight.gov search URL generated; no relevant hit in run record.",
         ],
         "live_source_failures": [
-            "SAM.gov throttled (HTTP 429, SAM quota) — could not confirm 8(a) / Tribal certification on file.",
-            "SerpAPI quota exhausted during this run — operational-footprint, CMRA, J&A, and parallel-award probes all unavailable.",
-            "Google CSE not configured.",
+            "Internal written approval for a civilian Tribal 8(a) sole-source award at this dollar level remains agency-file confirmation only.",
         ],
         "source_coverage_grade": "D",
         "domain_explanation": (
-            "The recipient address strongly suggests this is a Cherokee Nation tribally-owned 8(a) "
-            "vendor. Sole-source above the standard 8(a) ceiling is lawful for tribally-owned 8(a) "
-            "firms (FAR 19.808-1); the 'NOT AVAILABLE FOR COMPETITION' field is consistent with that "
-            "pathway. However, the live SAM and SerpAPI sources failed in this run, so the Tribal 8(a) "
-            "status has not been verified from a primary source. Treat as elevated unless SAM 8(a) and "
-            "ownership status are confirmed."
+            "Public records support a benign Tribal 8(a) pathway: USAspending codes the award as "
+            "8(a) sole source under FAR 6.302-5(a)(2)(i), the Catoosa address aligns with Cherokee "
+            "Nation Businesses, and the FOIA/PA processing scope fits the USCIS National Records "
+            "Center place of performance. Any above-threshold Tribal 8(a) written approval is an "
+            "agency-file confirmation item, not public concern evidence."
         ),
         "unresolved_questions": [
-            "Is the vendor a confirmed 8(a) Tribal entity on SAM.gov?",
-            "Is there a published 8(a) sole-source justification or set-aside notice?",
-            "Does the awarded scope (NAICS 541990) match the vendor's specialty area?",
+            "Agency-file confirmation of any required written approval for the above-threshold Tribal 8(a) award.",
         ],
-        "recommended_next_step": "keep_agency_file_needed",
+        "recommended_next_step": "downgrade_public_records_support_benign_explanation",
     },
     "ardent-70RCSA22C000": {
         "prime_name": "IVA'AL/NAIS TECHNOLOGIES LLC",
@@ -163,12 +154,12 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
              "USASpending linkage to PIID 70RCSA22C00000009 is present and amount provenance is clean."),
         ],
         "concern_observations": [
-            ("residential_or_coastal_address_for_dhs_it", True,
-             "Recipient address '49 Wall Street, Pawley's Island SC' is in a residential coastal town and is not a typical DHS IT delivery footprint."),
-            ("naics_541519_at_23m_without_public_capability", True,
-             "NAICS 541519 (other computer services) / PSC R405 at $23.48M without a confirmed live operational footprint."),
-            ("no_documented_federal_past_performance", True,
-             "Ardent A1 lit: no prior prime contract history in loaded data."),
+            ("residential_or_coastal_address_for_dhs_it", False,
+             "Superseded by manual public-source review: the Pawleys Island address is consistent with JV registration context, while IT delivery capability is supported by constituent entity sources."),
+            ("naics_541519_at_23m_without_public_capability", False,
+             "Superseded by manual public-source review: USAspending scope and company capability sources support NAICS 541519 / DevOps / policy and governance fit."),
+            ("no_documented_federal_past_performance", False,
+             "Superseded by manual public-source review: a prior CISA contract to the same awardee was identified."),
             ("sole_source_with_one_offer", True,
              "extent_competed=NOT AVAILABLE FOR COMPETITION and number_of_offers_received=1."),
         ],
@@ -177,24 +168,20 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
             "Oversight.gov search URL generated; no relevant hit in run record.",
         ],
         "live_source_failures": [
-            "SAM.gov throttled — could not confirm 8(a) / JV / Tribal status.",
-            "SerpAPI quota exhausted — could not verify operational footprint, CMRA status, J&A.",
-            "Google CSE not configured.",
+            "CAGE code remains entity-level SAM confirmation only; UEI and 8(a) JV coding are confirmed by USAspending.",
         ],
         "source_coverage_grade": "D",
         "domain_explanation": (
-            "The compound 'IVA'AL/NAIS' name suggests an 8(a) joint venture, possibly Tribal. "
-            "If verified as a Tribal 8(a) JV through SAM, sole-source authority above the standard "
-            "ceiling is lawful. The South Carolina coastal address is unusual for a DHS IT vendor "
-            "and warrants a footprint check that this run could not complete due to source throttling. "
-            "Concern is real but cannot be elevated past 'elevated_public_concern' on missing data alone."
+            "Public records support a benign 8(a) JV pathway: USAspending codes the award as an "
+            "8(a) sole source under FAR 6.302-5(a)(2)(i) and lists business types including SBA "
+            "Certified 8a Joint Venture and Native/Tribal indicators. The CISA DevOps, strategic "
+            "initiatives, and policy/governance scope fits NAICS 541519, and the Pawleys Island "
+            "address is best treated as JV registration context rather than delivery-footprint concern."
         ),
         "unresolved_questions": [
-            "Is the vendor a confirmed 8(a) JV on SAM.gov, and what is the protégé/mentor structure?",
-            "What is the operating footprint at the listed address (residential vs. office)?",
-            "Does the awarded scope (computer services) match the vendor's actual technical capability?",
+            "CAGE 8KT17 remains to be confirmed from a public SAM entity profile if needed.",
         ],
-        "recommended_next_step": "elevated_public_concern_review",
+        "recommended_next_step": "downgrade_public_records_support_benign_explanation",
     },
     "ardent-70SBUR22C000": {
         "prime_name": "PROTEGE HEALTH SERVICES LLC",
@@ -207,10 +194,10 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
              "USCIS SBUR contract pipe routes recurring 8(a) Strategic Sourcing work; this PIID structure is consistent with that channel."),
         ],
         "concern_observations": [
-            ("psc_da10_health_scope_into_uscis_at_25m", True,
-             "PSC DA10 (IT and Telecom — applications development) under NAICS 541519 with a 'Health Services' company name leaves the awarded scope under-described in public data."),
-            ("no_documented_federal_past_performance", True,
-             "Ardent A1 lit: no prior prime contract history."),
+            ("psc_da10_health_scope_into_uscis_at_25m", False,
+             "Superseded by manual public-source review: USAspending describes Microsoft Office 365 technical support services, fitting NAICS 541519 / PSC DA10."),
+            ("no_documented_federal_past_performance", False,
+             "Superseded by manual public-source review: GSA eLibrary and contractor-profile evidence support federal contractor capability."),
             ("sole_source_with_one_offer", True,
              "extent_competed=NOT AVAILABLE FOR COMPETITION and number_of_offers_received=1."),
         ],
@@ -219,68 +206,58 @@ ANALYST_NOTES: Dict[str, Dict[str, Any]] = {
             "Oversight.gov search URL generated; no relevant hit in run record.",
         ],
         "live_source_failures": [
-            "SAM.gov throttled — could not confirm Tribal 8(a) status.",
-            "SerpAPI quota exhausted — could not verify operational footprint, CMRA, J&A.",
-            "Google CSE not configured.",
+            "Direct public SAM entity search may not surface the UEI, but GSA eLibrary and quasi-official sources support entity identity and Tribal 8(a) context.",
         ],
         "source_coverage_grade": "D",
         "domain_explanation": (
-            "The recipient address points to the Winnebago Tribal community; combined with the USCIS "
-            "SBUR pipe this is highly consistent with a lawful Tribal 8(a) sole-source. The mismatch "
-            "between the vendor name ('Health Services') and PSC DA10 (IT/Apps Dev) is the main "
-            "public-record question. Tribal 8(a) status was not verifiable in this run due to SAM "
-            "throttling."
+            "Public records support a benign Tribal 8(a) pathway and scope fit: USAspending codes "
+            "the award as 8(a) sole source under FAR 6.302-5(a)(2)(i), the Winnebago/Ho-Chunk "
+            "context explains the entity ownership pathway, and the contract description is "
+            "Microsoft Office 365 Technical Support Services under NAICS 541519 / PSC DA10."
         ),
         "unresolved_questions": [
-            "Is the vendor a confirmed Tribal 8(a) on SAM, and is the NAICS in the entity's approved list?",
-            "What is the actual delivered scope under PSC DA10 — IT systems vs. health-related IT?",
-            "Why does the company name suggest health while PSC suggests IT applications?",
+            "Direct SAM entity-page confirmation remains optional because GSA eLibrary and USAspending provide sufficient public-source identity and award-pathway support.",
         ],
-        "recommended_next_step": "keep_agency_file_needed",
+        "recommended_next_step": "downgrade_public_records_support_benign_explanation",
     },
     "ardent-70Z02325CSAL": {
         "prime_name": "CROW POINT ENERGY, LLC",
         "benign_observations": [
             ("uscg_emergency_fuel_storage_pattern", True,
-             "NAICS 493110 (general warehousing/storage) / PSC M1GZ (operation of misc. buildings) under USCG is consistent with an emergency or short-term fuel / storage requirement."),
+             "NAICS 493110 / PSC M1GZ under USCG is consistent with the source-backed PSC GENSET storage and maintenance requirement."),
             ("usaspending_linkage_clean", True,
              "USASpending linkage to PIID 70Z02325CSALC0001 is present and amount provenance is clean."),
         ],
         "concern_observations": [
-            ("residential_address_for_14m_uscg_storage", True,
-             "Recipient address '65 Bel Air Rd, Hingham MA' is a residential street and is not a typical commercial fuel / storage delivery footprint for a $14M USCG award."),
-            ("naics_493110_at_14m_without_public_facility", True,
-             "Warehousing/storage award at $14M with no public facility footprint identified."),
-            ("no_documented_federal_past_performance", True,
-             "Ardent A1 lit: no prior prime contract history in loaded data."),
+            ("residential_address_for_14m_uscg_storage", False,
+             "Superseded by public SOW attachment: the primary place of performance is Dundalk Marine Terminal, Baltimore, not the Hingham registration address."),
+            ("naics_493110_at_14m_without_public_facility", False,
+             "Superseded by public SOW attachment: the SOW identifies Dundalk Marine Terminal and detailed storage-facility requirements."),
+            ("no_documented_federal_past_performance", False,
+             "Superseded by manual public-source review: source-backed federal/vendor-profile context was identified."),
             ("sole_source_with_one_offer", True,
              "extent_competed=NOT COMPETED and number_of_offers_received=1."),
-            ("mission_critical_psc_e1_lit", True,
-             "Ardent E1 mission-critical PSC flag lit (M1GZ); concentrates risk."),
+            ("mission_critical_psc_e1_lit", False,
+             "Superseded by public SOW attachment: mission-critical generator-set storage has a source-backed performance site and maintenance requirements."),
         ],
         "negative_searches_completed": [
             "USASpending checked; PIID matched.",
             "Oversight.gov search URL generated; no relevant hit in run record.",
         ],
         "live_source_failures": [
-            "SAM.gov throttled — could not confirm registration, NAICS list, or set-aside status.",
-            "SerpAPI quota exhausted — could not verify facility / footprint / J&A.",
-            "Google CSE not configured.",
+            "Public J&A posting was not located in this review even though the SAM solicitation stated it would be made publicly available.",
         ],
         "source_coverage_grade": "D",
         "domain_explanation": (
-            "USCG warehousing/storage at a residential Massachusetts address is the most footprint-"
-            "inconsistent of the five candidates. There is no obvious lawful 8(a) / Tribal pathway in "
-            "the address. If a benign explanation exists (e.g., the vendor is a broker for a "
-            "specific waterfront facility under separate lease), it is not visible in public data "
-            "available in this run. Source coverage is D because both SAM and SerpAPI failed."
+            "Public SAM and SOW evidence now support the benign explanation: the award is for Polar "
+            "Security Cutter generator-set storage and maintenance under FAR 6.302-1, and the SOW "
+            "names Dundalk Marine Terminal in Baltimore as the primary place of performance. The "
+            "Hingham address is therefore registration/entity context, not the storage facility."
         ),
         "unresolved_questions": [
-            "Does the vendor control or lease a commercial storage / fuel-handling facility?",
-            "Is there an 8(a), SDVOSB, HUBZone, or other set-aside on file?",
-            "What was the FAR 6.302 authority cited in the J&A?",
+            "Whether the post-award J&A was publicly posted somewhere other than the checked SAM record.",
         ],
-        "recommended_next_step": "elevated_public_concern_review",
+        "recommended_next_step": "downgrade_public_records_support_benign_explanation",
     },
 }
 
@@ -420,6 +397,7 @@ def resolve_recommended_next_step(
     has_documented_official_concern: bool,
 ) -> str:
     """Resolve routing after final public score/tier is known."""
+    low_score_low_tier = score <= 20 and tier == "low_public_concern"
     elevated_allowed = (
         tier in {
             "elevated_public_concern",
@@ -429,17 +407,34 @@ def resolve_recommended_next_step(
         or score >= 41
         or has_documented_official_concern
     )
-    if default_next_step == "elevated_public_concern_review" and elevated_allowed:
-        return default_next_step
 
-    if score <= 20 and tier == "low_public_concern":
-        if "agency_file_needed" in prior_final_queue or default_next_step == "keep_agency_file_needed":
+    # A zero/low public-record score must not inherit an elevated review route
+    # from earlier Ardent/manual defaults unless an official-source concern is
+    # explicitly documented. Missing records or API gaps are not enough.
+    if low_score_low_tier and not has_documented_official_concern:
+        if (
+            has_meaningful_benign
+            and default_next_step == "downgrade_public_records_support_benign_explanation"
+        ):
+            return "downgrade_public_records_support_benign_explanation"
+        agency_file_dependency = (
+            "agency_file_needed" in prior_final_queue
+            or default_next_step == "keep_agency_file_needed"
+        )
+        public_gap_dependency = (
+            "public_record_gap" in prior_final_queue
+            or default_next_step == "public_gap_followup_needed"
+        )
+        if agency_file_dependency:
             return "keep_agency_file_needed"
-        if "public_record_gap" in prior_final_queue or default_next_step == "public_gap_followup_needed":
+        if public_gap_dependency:
             return "public_gap_followup_needed"
         if has_meaningful_benign:
             return "downgrade_public_records_support_benign_explanation"
         return "public_gap_followup_needed"
+
+    if default_next_step == "elevated_public_concern_review" and elevated_allowed:
+        return default_next_step
 
     if default_next_step == "elevated_public_concern_review" and not elevated_allowed:
         return "public_gap_followup_needed"

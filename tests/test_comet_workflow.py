@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import csv
 import subprocess
 import sys
 import tempfile
@@ -472,6 +473,24 @@ class TestCoverageGrade(unittest.TestCase):
 
 
 class TestSurvivorRouting(unittest.TestCase):
+    def test_resolved_survivor_fixture_stays_benign_downgrade(self):
+        path = PROJECT_ROOT / "tests" / "fixtures" / "comet_augmented_survivor_resolved_routes.csv"
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+
+        self.assertEqual(len(rows), 5)
+        for row in rows:
+            with self.subTest(candidate_id=row["candidate_id"]):
+                self.assertEqual(int(row["public_evidence_concern_score"]), 0)
+                self.assertEqual(row["public_record_conviction_tier"], "low_public_concern")
+                self.assertEqual(row["source_coverage_grade"], "A")
+                self.assertEqual(row["has_documented_official_concern"], "false")
+                self.assertEqual(
+                    row["recommended_next_step"],
+                    "downgrade_public_records_support_benign_explanation",
+                )
+                self.assertNotEqual(row["recommended_next_step"], "elevated_public_concern_review")
+
     def test_low_score_low_tier_cannot_route_elevated(self):
         step = resolve_recommended_next_step(
             score=0,
@@ -535,6 +554,44 @@ class TestSurvivorRouting(unittest.TestCase):
             has_documented_official_concern=True,
         )
         self.assertEqual(by_official_concern, "elevated_public_concern_review")
+
+    def test_score_zero_low_tier_with_benign_and_no_dependency_downgrades(self):
+        step = resolve_recommended_next_step(
+            score=0,
+            tier="low_public_concern",
+            default_next_step="elevated_public_concern_review",
+            prior_final_queue="other",
+            has_meaningful_benign=True,
+            has_documented_official_concern=False,
+        )
+        self.assertEqual(step, "downgrade_public_records_support_benign_explanation")
+
+    def test_current_benign_default_supersedes_stale_agency_file_prior_queue(self):
+        step = resolve_recommended_next_step(
+            score=0,
+            tier="low_public_concern",
+            default_next_step="downgrade_public_records_support_benign_explanation",
+            prior_final_queue="agency_file_needed_not_publicly_confirmable",
+            has_meaningful_benign=True,
+            has_documented_official_concern=False,
+        )
+        self.assertEqual(step, "downgrade_public_records_support_benign_explanation")
+
+    def test_generated_survivor_csv_has_no_zero_low_elevated_route(self):
+        path = PROJECT_ROOT / "outputs" / "fluid_review" / "survivor_5_conviction_scores.csv"
+        if not path.exists():
+            self.skipTest("survivor_5_conviction_scores.csv not generated")
+
+        with path.open(encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        offenders = [
+            row
+            for row in rows
+            if int(float(row.get("public_evidence_concern_score") or 0)) <= 20
+            and row.get("public_record_conviction_tier") == "low_public_concern"
+            and row.get("recommended_next_step") == "elevated_public_concern_review"
+        ]
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

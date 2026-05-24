@@ -1,0 +1,21 @@
+{
+  "contractId": {
+    "piid": "HSCG2317JPFP022",
+    "referencedIdvPiid": "HSCG2317DPGC002",
+    "awardOrIDVTypeName": "DELIVERY ORDER"
+  },
+  "awardeeData": {
+    "awardeeLegalBusinessName": "ALUTIIQ ADVANCED SECURITY SOLUTIONS, LLC",
+    "awardeeUniqueEntityId": "KE2XM24AMAG8",
+    "awardeeCageCode": "6YRV5"
+  },
+  "awardDetails": {
+    "totalUltimateContractValue": "26838623.10",
+    "naicsCode": "561612",
+    "productOrServiceCode": "S206",
+    "contractOpportunitiesNoticeName": "YES",
+    "extentCompetedName": "FULL AND OPEN COMPETITION AFTER EXCLUSION OF SOURCES",
+    "numberOfOffersReceived": "8",
+    "typeOfSetAsideName": "8A COMPETED"
+  }
+}
