@@ -67,6 +67,7 @@ def load_dotenv(path: Path | str = ".env") -> None:
 def provider_configuration() -> dict[str, bool]:
     return {
         "SAM_API_KEY": bool(os.getenv("SAM_API_KEY", "").strip()),
+        "HIGHERGOV_API_KEY": bool(os.getenv("HIGHERGOV_API_KEY", "").strip()),
         "SERPAPI_API_KEY": bool(os.getenv("SERPAPI_API_KEY", "").strip()),
         "GOOGLE_CSE_API_KEY": bool(os.getenv("GOOGLE_CSE_API_KEY", "").strip()),
         "GOOGLE_CSE_ID": bool(os.getenv("GOOGLE_CSE_ID", "").strip()),

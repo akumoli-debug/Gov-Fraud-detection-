@@ -25,6 +25,7 @@ Useful options:
 Environment:
 
 - `SAM_API_KEY`: enables SAM.gov API calls.
+- `HIGHERGOV_API_KEY`: enables HigherGov API calls when a HigherGov-backed collector is used.
 - `SERPAPI_API_KEY`, `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID`: reserved for optional future public-search fallback; the current collector does not use them.
 
 ## Public Sources

@@ -506,7 +506,7 @@ python3 workflows/run_public_corroboration.py \\
 ```
 
 Configure optional API keys for live source checks:
-`SAM_API_KEY`, `OPENCORPORATES_API_KEY`, `GOOGLE_MAPS_API_KEY`,
+`SAM_API_KEY`, `HIGHERGOV_API_KEY`, `OPENCORPORATES_API_KEY`, `GOOGLE_MAPS_API_KEY`,
 `SERPAPI_API_KEY` or `GOOGLE_CSE_API_KEY` + `GOOGLE_CSE_ID`, `COURTLISTENER_API_KEY`
 """
         )

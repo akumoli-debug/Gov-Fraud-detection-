@@ -82,10 +82,11 @@ def main(argv: list[str] | None = None) -> int:
     config = provider_configuration()
 
     print("Provider configuration:", flush=True)
-    print(f"  SAM_API_KEY configured: {config['SAM_API_KEY']}", flush=True)
-    print(f"  SERPAPI_API_KEY configured: {config['SERPAPI_API_KEY']}", flush=True)
-    print(f"  GOOGLE_CSE_API_KEY configured: {config['GOOGLE_CSE_API_KEY']}", flush=True)
-    print(f"  GOOGLE_CSE_ID configured: {config['GOOGLE_CSE_ID']}", flush=True)
+    print(f"  SAM_API_KEY configured: {bool(config['SAM_API_KEY'])}", flush=True)
+    print(f"  HIGHERGOV_API_KEY configured: {bool(config['HIGHERGOV_API_KEY'])}", flush=True)
+    print(f"  SERPAPI_API_KEY configured: {bool(config['SERPAPI_API_KEY'])}", flush=True)
+    print(f"  GOOGLE_CSE_API_KEY configured: {bool(config['GOOGLE_CSE_API_KEY'])}", flush=True)
+    print(f"  GOOGLE_CSE_ID configured: {bool(config['GOOGLE_CSE_ID'])}", flush=True)
     print("Strict source coverage requires SAM.gov, USASpending/local data, amount reconciliation, and one live web-search provider. Google CSE is supplemental.", flush=True)
 
     result = run_fluid_pipeline(args)

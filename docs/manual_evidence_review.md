@@ -89,4 +89,4 @@ Examples that do not count:
 
 The manual review can promote to `public_record_contradiction_case` or `high_priority_agency_file_review_candidate`, but it never assigns Tier 1, confirmed wrongdoing, or fraud labels.
 
-Promoted candidates remain public-source procurement-integrity review candidates only. They are not fraud findings, and confirmation requires non-public agency-file materials.
+Promoted candidates remain public-source procurement-integrity review candidates only. They are not allegations, adjudications, or findings, and confirmation requires non-public agency-file materials.

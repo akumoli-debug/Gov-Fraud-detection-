@@ -174,7 +174,7 @@ def amount_status_allows(row: dict[str, Any]) -> bool:
 
 def candidate_kind(row: dict[str, Any]) -> str:
     raw = first(row, "candidate_type", "raw_candidate_type").lower()
-    entity = first(row, "entity_name", "recipient_name", "prime_name")
+    entity = first(row, "entity_name", "entity", "recipient_or_prime", "recipient_name", "prime_name")
     if "relationship" in raw or first(row, "subawardee_name", "subawardee"):
         return "relationship_subaward"
     if "entity" in raw and not first(row, "piid", "prime_award_piid", "matched_prime_piid"):
@@ -228,9 +228,9 @@ def normalize_universe_row(row: dict[str, Any], source_file: str, min_amount: fl
     piid = first(row, "piid", "prime_award_piid", "matched_prime_piid", "amount_at_issue_piid")
     if not piid:
         piid = piid_from_key(key)
-    prime = first(row, "prime_name", "prime_awardee_name", "recipient_name", "recipient_name_first_non_empty", "entity_name")
-    subawardee = first(row, "subawardee_name")
-    recipient = first(row, "recipient_name", "recipient_name_first_non_empty", "entity_name") or prime
+    prime = first(row, "recipient_or_prime", "prime_name", "prime_awardee_name", "recipient_name", "recipient_name_first_non_empty", "entity_name", "entity")
+    subawardee = first(row, "subawardee_name", "subawardee")
+    recipient = first(row, "recipient_or_prime", "recipient_name", "recipient_name_first_non_empty", "entity_name", "entity") or prime
     candidate_id = first(row, "candidate_id")
     if not candidate_id:
         base = key or piid or f"{recipient}:{subawardee}:{amount:.2f}"

@@ -1,7 +1,10 @@
 data/raw/
+data/
 outputs/
 .cache/
 __pycache__/
+.pytest_cache/
 *.pyc
 .DS_Store
 .env
+.env*

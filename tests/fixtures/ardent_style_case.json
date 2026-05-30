@@ -1,0 +1,200 @@
+{
+  "case_name": "Synthetic Ardent-style calibration case",
+  "purpose": "Public-source procurement-integrity triage calibration. This fixture is representative and synthetic; it is not an allegation, adjudication, or finding.",
+  "candidate": {
+    "candidate_id": "golden-ardent-style",
+    "entity": "ARDENT STYLE CALIBRATION LLC",
+    "candidate_type": "prime_award",
+    "piid": "70CMSW25C00000042",
+    "contract_award_unique_key": "CONT_AWD_70CMSW25C00000042_7008_-NONE-_-NONE-",
+    "amount_at_issue": "28750000",
+    "current_total_value_of_award": "28750000",
+    "base_exercised_options_val": "9500000",
+    "potential_total_value_of_award": "28750000",
+    "dhs_component": "Department of Homeland Security / Immigration and Customs Enforcement",
+    "award_description": "Emergency letter contract for regulated medical health staffing support; unusual and compelling urgency; ratification overlap; weak public operational footprint; registry missing; CMRA mailing address.",
+    "naics": "621999",
+    "psc": "Q999",
+    "award_date": "2025-01-15",
+    "extent_competed": "NOT COMPETED",
+    "solicitation_procedures": "ONLY ONE SOURCE",
+    "number_of_offers": "1",
+    "set_aside": "",
+    "recipient_uei": "GOLDENUEI42",
+    "sam_legal_entity_type": "Limited Liability Company",
+    "state_entity_type": "Corporation",
+    "state_status": "active",
+    "formation_date": "2024-12-20",
+    "SAM_registration_date": "2024-12-30",
+    "address_type": "CMRA mailbox and residential principal office",
+    "benign_explanation_strength": "none",
+    "benign_explanation_summary": "No source-backed benign explanation found in loaded public records.",
+    "known_public_adverse_case_found": "False",
+    "negative_search_count": "1"
+  },
+  "claims": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "claim_type": "prior_same_service_performance",
+      "claim_text": "The justification states that ARDENT STYLE CALIBRATION LLC previously performed the same regulated medical staffing services for the agency.",
+      "source_document": "synthetic J&A",
+      "page_or_section": "basis for other than full and open competition",
+      "confidence": "0.95",
+      "requires_verification_against": "USAspending prior prime contract history; FFATA subaward history; public past-performance sources"
+    },
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "claim_type": "only_one_source_can_perform",
+      "claim_text": "The justification states only one source can perform the emergency medical staffing requirement.",
+      "source_document": "synthetic J&A",
+      "page_or_section": "market research",
+      "confidence": "0.95",
+      "requires_verification_against": "SAM opportunities; RFIs; forecasts; public capability records"
+    },
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "claim_type": "urgent_unforeseeable_need",
+      "claim_text": "The justification cites unusual and compelling urgency for a letter contract.",
+      "source_document": "synthetic J&A",
+      "page_or_section": "urgency finding",
+      "confidence": "0.90",
+      "requires_verification_against": "SAM forecasts; RFIs; earlier notices; award timeline"
+    }
+  ],
+  "contradictions": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "contradiction_type": "incumbent_claim_conflicts_with_forecast_or_notice",
+      "document_claim": "J&A claims the vendor previously performed the same service.",
+      "contrary_public_record": "DHS procurement forecast labels the work as New Requirement, No Contract.",
+      "source_1": "synthetic J&A::basis for other than full and open competition",
+      "source_2": "synthetic DHS procurement forecast",
+      "source_quality": "official_document_vs_public_record",
+      "materiality": "high_if_same_requirement_confirmed",
+      "recommended_followup": "Compare predecessor-contract file, forecast scope, and any novation or affiliate records."
+    },
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "contradiction_type": "only_one_source_claim_conflicts_with_public_market_response",
+      "document_claim": "J&A claims only one source can perform.",
+      "contrary_public_record": "Public RFI record acknowledges alternate-source interest for the same requirement.",
+      "source_1": "synthetic J&A::market research",
+      "source_2": "synthetic SAM.gov RFI notice",
+      "source_quality": "official_document_vs_public_record",
+      "materiality": "high_if_same_scope_confirmed",
+      "recommended_followup": "Compare RFI responses, market research, and source-selection file."
+    },
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "contradiction_type": "urgency_claim_conflicts_with_advance_planning_record",
+      "document_claim": "J&A cites unusual and compelling urgency.",
+      "contrary_public_record": "Public forecast and sources-sought record show advance planning for the same regulated medical staffing scope.",
+      "source_1": "synthetic J&A::urgency finding",
+      "source_2": "synthetic forecast and sources-sought records",
+      "source_quality": "official_document_vs_public_record",
+      "materiality": "medium_to_high_if_same_scope_and_dates_confirmed",
+      "recommended_followup": "Compare planning dates, RFI scope, and urgency memorandum timeline."
+    }
+  ],
+  "capability_rows": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "service_category": "medical/health staffing",
+      "required_public_markers": "NPI/CMS/state licensing where applicable; health staffing past performance",
+      "markers_found": "",
+      "markers_not_found": "registry missing; license not found; no match in applicable state health staffing registry",
+      "contradiction_flag": "yes",
+      "benign_capability_flag": "no",
+      "sources": "synthetic regulated-service registry lookup"
+    }
+  ],
+  "entity_diff_rows": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "SAM_legal_entity_type": "Limited Liability Company",
+      "state_entity_type": "Corporation",
+      "state_status": "active",
+      "formation_date": "2024-12-20",
+      "registered_agent": "Synthetic Registered Agent",
+      "address_type": "CMRA mailbox and residential principal office",
+      "parent_subsidiary_or_JV": "",
+      "SAM_type_vs_state_type_mismatch": "yes",
+      "inactive_or_revoked_during_award": "no",
+      "formed_close_to_award": "yes",
+      "CMRA_or_mailbox_address": "yes",
+      "residential_principal_office": "yes",
+      "shared_registered_agent_cluster": "no",
+      "legal_name_or_DBA_mismatch": "no",
+      "sources": "synthetic SAM snapshot; synthetic state business registry; synthetic address classification"
+    }
+  ],
+  "timeline_rows": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "PIID": "70CMSW25C00000042",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "award_date": "2025-01-15",
+      "letter_contract_flag": "yes",
+      "definitization_deadline": "2025-07-14",
+      "modification_after_deadline_flag": "yes",
+      "ceiling_growth_ratio": "3.03",
+      "ratification_flag": "yes",
+      "overlapping_performance_period_flag": "yes",
+      "within_scope_modification_plus_ratification_overlap_flag": "yes",
+      "timeline_issue_flag": "yes",
+      "notes": "Letter contract exceeds 180-day definitization deadline and ratification overlaps the main contract period in the synthetic public timeline."
+    }
+  ],
+  "negative_rows": [
+    {
+      "candidate_id": "golden-ardent-style",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "PIID": "70CMSW25C00000042",
+      "source_searched": "loaded USAspending/FFATA universe",
+      "query": "ARDENT STYLE CALIBRATION LLC",
+      "searched_for": "prior same-entity prime/subaward history after J&A prior-performance claim",
+      "result": "not_found_in_loaded_public_universe",
+      "found_url": "",
+      "not_found_meaningful": "yes",
+      "can_support_concern": "yes_with_affiliate_predecessor_and_scope_checks",
+      "notes": "Absence is meaningful only because the J&A made an affirmative prior-performance claim; it still requires predecessor, affiliate, novation, and scope checks."
+    },
+    {
+      "candidate_id": "golden-ardent-style",
+      "entity": "ARDENT STYLE CALIBRATION LLC",
+      "PIID": "70CMSW25C00000042",
+      "source_searched": "public adverse-case searches",
+      "query": "ARDENT STYLE CALIBRATION LLC",
+      "searched_for": "known public adverse case",
+      "result": "no known public adverse case found",
+      "found_url": "",
+      "not_found_meaningful": "no",
+      "can_support_concern": "no",
+      "notes": "Negative adverse searches were completed and did not identify a known public adverse case."
+    }
+  ],
+  "generic_absence_signals": [
+    {
+      "signal": "thin footprint / no website for exact regulated service",
+      "source": "synthetic public web review",
+      "notes": "Weak public operational footprint is context only and is not independently weighted as concern evidence."
+    }
+  ],
+  "raw_rows": []
+}
